@@ -68,6 +68,35 @@ Build labels: 2
   L0B71B00_MY15RC_JAP_PC76_293
 ```
 
+## GUI
+
+A small Tkinter desktop front-end wraps the same library (it imports and calls
+`lambotool` directly — it does not shell out to the CLI). Launch it with:
+
+```
+lambotool-gui
+# or, without installing:
+python -m lambotool.gui
+```
+
+It has two tabs, both offline and read-only:
+
+- **Identify / Extract** — open one `.sgo`, read its identification (part
+  number, platform, module class, device size, block roles/addresses, MCU and
+  decoded build labels) and a device-address map, then save a device-accurate
+  `.bin`.
+- **Catalog** — scan one or more flashdaten directories (or *Load JSON* an
+  existing `docs/catalog.json`) into a searchable, sortable table of ECUs;
+  filter by module class and platform; select a part number to see its
+  variants, versions and (for the engine) MCU, flash geometry and build labels.
+  Scanning runs on a worker thread with a progress bar, so the window stays
+  responsive over a full corpus.
+
+Firmware paths are chosen at runtime; the GUI bundles no corpus and writes
+nothing except the `.bin` / `.json` files you name. Tkinter ships with Python,
+so there are still no third-party dependencies; it is PyInstaller-packageable
+later, matching the house style.
+
 ## What it finds
 
 A catalog of both known Lamborghini flashdaten sets (2018 + 2020) is checked in
