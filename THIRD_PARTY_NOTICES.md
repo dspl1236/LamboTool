@@ -1,0 +1,52 @@
+# Third-Party Notices
+
+LamboTool is MIT-licensed. It includes code derived from the projects below.
+
+## MESevenTool (MIT) — SGO container parser
+
+The SGML Object File *container* parser in `lambotool/sgo.py` — the `SGO`
+class, `parse_sgo`, `be24`, `le24` and `_xorff_str` — is vendored from
+`meseventool/sgo.py`:
+
+> MESevenTool, dspl1236 — <https://github.com/dspl1236/MESevenTool>
+
+MESevenTool is MIT-licensed. Only the SGML container layout (header, IDENT
+record, block descriptor table) is reused. **None** of MESevenTool's ME7/EDC15
+family auto-detection, its keyed-record / LFSR decoders, or its 1 MiB ME7 flash
+ceiling are carried over — those mis-model the Lamborghini engine ECU (they
+would truncate its 1 MiB code block and drop its calibration bank). LamboTool
+supplies its own plain XOR-FF (format 0x00) decode and device-accurate image
+assembly in `lambotool/decode.py`.
+
+## lsdlsd88/TCU-FRF-SGO-UNPACKER (MIT) — upstream container lineage
+
+MESevenTool's SGO parser is itself a port of `sgo_unpack.py` from:
+
+> <https://github.com/lsdlsd88/TCU-FRF-SGO-UNPACKER>
+
+which is MIT-licensed and verified against the original `SGO Extract.exe`
+(2013). The container format and the XOR-FF obfuscation of the IDENT name are
+interoperability material published in that project — SGO container decode
+only, not immobiliser, component-protection or signature material.
+
+```
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

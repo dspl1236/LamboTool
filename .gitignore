@@ -1,0 +1,40 @@
+# ─────────────────────────────────────────────────────────────────────────
+# Firmware / flashdaten are UNTRUSTED EXTRACTED DATA and must NEVER be committed.
+# Pass corpus paths as arguments to `lambotool catalog`; keep the corpus out of
+# the repo. Only the derived catalog (metadata: part numbers, sizes, labels)
+# under docs/ is tracked.
+# ─────────────────────────────────────────────────────────────────────────
+*.sgo
+*.sgm
+*.frf
+*.bin
+*.hex
+*.s19
+*.srec
+*.odx
+*.pdx
+*.zip
+*.7z
+*.rar
+*.sox
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.env
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
