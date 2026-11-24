@@ -13,6 +13,7 @@ Usage::
     lambotool checksum   <image> [--scan] [--algo <name>]
     lambotool analyze    <image> [--disasm <addr>] [--count <n>]
     lambotool platform   <file.sgo> [<file.sgo> ...]
+    lambotool a2l        <file.a2l> [--json <maps.json>] [--xdf <out.xdf>]
 
 All commands are offline and read-only. Firmware paths are passed as arguments;
 nothing is written except the image / catalog files you name.
@@ -375,6 +376,39 @@ def cmd_platform(args) -> int:
     return rc
 
 
+def cmd_a2l(args) -> int:
+    import collections
+    from .calib.a2l import import_a2l
+    try:
+        ms = import_a2l(args.file, endian=args.endian)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    kinds = collections.Counter(m.kind for m in ms.maps)
+    endians = collections.Counter(m.endian for m in ms.maps)
+    print(f"File:         {Path(args.file).name}")
+    print(f"Project:      {ms.base_pn or '-'}")
+    print(f"Maps:         {len(ms.maps)}  "
+          f"({', '.join(f'{k}={v}' for k, v in kinds.most_common())})")
+    print(f"Byte order:   {', '.join(f'{k}={v}' for k, v in endians.most_common())}")
+    print(f"Note:         {ms.note}")
+    print(f"\nSample ({min(args.limit, len(ms.maps))} of {len(ms.maps)}):")
+    for m in ms.maps[:args.limit]:
+        scale = "" if (m.factor == 1.0 and m.offset == 0.0) else \
+            f"  *{m.factor:g}{'' if m.offset == 0 else f'{m.offset:+g}'}"
+        geom = "" if m.kind == "scalar" else f" {m.rows}x{m.cols}"
+        unit = f" [{m.unit}]" if m.unit else ""
+        print(f"  @0x{m.address:08X} {m.dtype:3s} {m.endian} {m.kind:6s}{geom}"
+              f"{scale}{unit}  {m.name[:46]}")
+    if args.json:
+        ms.save_json(args.json)
+        print(f"\nwrote {args.json}  ({len(ms.maps)} maps)")
+    if args.xdf:
+        Path(args.xdf).write_text(ms.to_xdf(), encoding="utf-8")
+        print(f"wrote {args.xdf}")
+    return 0
+
+
 def cmd_exportxdf(args) -> int:
     from .calib.mapdef import MapSet
     ms = MapSet.load_json(args.defs)
@@ -465,6 +499,14 @@ def main() -> int:
     s.add_argument("--verbose", "-v", action="store_true",
                    help="full evidence per file even when classifying several")
 
+    s = sub.add_parser("a2l", help="Import an A2L/DAMOS description into map defs")
+    s.add_argument("file")
+    s.add_argument("--json", help="write imported map defs to this JSON")
+    s.add_argument("--xdf", help="write a TunerPro XDF of the imported maps")
+    s.add_argument("--endian", choices=["be", "le"],
+                   help="force byte order (default: infer from addresses)")
+    s.add_argument("--limit", type=int, default=15, help="sample maps to print")
+
     args = p.parse_args()
     if not args.command:
         p.print_help()
@@ -481,6 +523,7 @@ def main() -> int:
         "checksum": cmd_checksum,
         "analyze": cmd_analyze,
         "platform": cmd_platform,
+        "a2l": cmd_a2l,
     }[args.command](args)
 
 

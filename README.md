@@ -183,6 +183,29 @@ them into dimensioned curves/maps with labels and scaling is the next slice
 (Funktionsrahmen conventions + code-bank pointer analysis). Definitions have a
 canonical JSON form and export to **TunerPro XDF**.
 
+### A2L / DAMOS import
+
+`lambotool a2l <file.a2l>` imports an ASAP2 (A2L / DAMOS) calibration
+description into LamboTool map definitions — names, addresses, data types,
+scaling and axis geometry. A2L is the standard calibration format shipped with
+Bosch (MED9 / MED17 / MG1) and most modern ECUs, so one importer yields real,
+labelled maps for every Bosch Lamborghini platform at once — far stronger than
+hand-labelling.
+
+```
+lambotool a2l DMG1008PH2C1649_MY19C10.a2l --json mg1_maps.json --xdf mg1.xdf
+```
+
+It handles VALUE (scalar), CURVE (1-D), MAP (2-D) and VAL_BLK (array)
+characteristics; takes the element type from `RECORD_LAYOUT` and the scaling
+from `COMPU_METHOD` (IDENTICAL / LINEAR / the linear case of RAT_FUNC); resolves
+`COM_AXIS` references to their `AXIS_PTS` breakpoint addresses; and sets byte
+order per characteristic (`BYTE_ORDER`) or from the address map (TriCore is
+little-endian, PowerPC big-endian — the `MapDef.endian` field carries this
+through to `read()` and the XDF export). On a real 53 MiB MG1 DAMOS it imports
+~55,000 maps in a few seconds. The Aventador's Marelli/Campi ECU ships no A2L,
+so its maps come from differential discovery instead.
+
 ### Boot header & checksums
 
 The code bank opens with a boot header at `0x40000` — build label, ASW/HW part
