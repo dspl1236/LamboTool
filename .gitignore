@@ -17,6 +17,12 @@
 *.7z
 *.rar
 *.sox
+# Datasheets (NXP/Bosch copyright, reference-only) and generated map exports.
+*.pdf
+*.xdf
+*.a2l
+*.dcm
+*.damos
 
 # Python
 __pycache__/
