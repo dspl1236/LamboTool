@@ -120,6 +120,24 @@ confidence as a pointer to future work. The Aventador being Marelli/Campi (the
 Murciélago's supplier, Campi Bisenzio plant) is corroborated by tuning-industry
 ECU databases, which list `470909049` under manufacturer "Campi".
 
+## ODX-F flash containers
+
+`lambotool odx <file.odx>` reads an **ODX-F** flash container — the ASAM / Bosch
+`.odx` "FLASH" format Audi-VW / Porsche ship MED17 / MG1 reprogramming data in.
+It recovers the full structure: part number, revision, datablocks, segments
+(address + compressed/uncompressed size), the compression/encryption method id,
+and the SECURITY scheme (per-block CRC plus the `SA2` firmware signature).
+
+```
+lambotool odx FL_9Y0907589_Z714__V001.odx [--extract <dir>]
+```
+
+On real Bosch containers the FLASHDATA is compressed **and** encrypted
+(`ENCRYPT-COMPRESS-METHOD`) and the session is signed (`SA2` / `FW-SIGNATURE`),
+so the payload is **not** plaintext flash. The reader reports the method and can
+write the raw (still-encrypted) blocks with `--extract`, without pretending to
+produce a clean image — decoding the Bosch method is out of scope here.
+
 ## Calibration (Phase 2, in progress)
 
 Phase 2 reverse-engineers the engine **calibration** bank, offline. The engine

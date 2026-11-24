@@ -14,6 +14,7 @@ Usage::
     lambotool analyze    <image> [--disasm <addr>] [--count <n>]
     lambotool platform   <file.sgo> [<file.sgo> ...]
     lambotool a2l        <file.a2l> [--json <maps.json>] [--xdf <out.xdf>]
+    lambotool odx        <file.odx> [--extract <dir>]
 
 All commands are offline and read-only. Firmware paths are passed as arguments;
 nothing is written except the image / catalog files you name.
@@ -409,6 +410,52 @@ def cmd_a2l(args) -> int:
     return 0
 
 
+def cmd_odx(args) -> int:
+    from .odx import extract_raw, parse_odx
+    try:
+        of = parse_odx(args.file)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    print(f"File:         {Path(args.file).name}")
+    print(f"Container:    {of.short_name or '-'}")
+    pn = of.part_number or "-"
+    print(f"Part number:  {pn}"
+          + (f"   rev {of.revision}   {of.version}" if of.part_number else ""))
+    if of.tool:
+        print(f"Tool:         {of.tool}")
+    if of.company:
+        print(f"Company:      {of.company}")
+    payload = "encrypted/compressed" if of.encrypted else "plain"
+    methods = sorted({db.flashdata.method for db in of.datablocks
+                      if db.flashdata and db.flashdata.method})
+    if methods:
+        payload += f" (method {', '.join(methods)})"
+    sec_note = f", signed [{', '.join(of.security_methods)}]" if of.signed else ""
+    print(f"Payload:      {payload}{sec_note}")
+    print(f"Size:         uncompressed {_fmt_size(of.total_uncompressed)}, "
+          f"compressed {_fmt_size(of.total_compressed)}")
+    print(f"Datablocks:   {len(of.datablocks)}")
+    for db in of.datablocks:
+        meth = db.flashdata.method if db.flashdata else "-"
+        crc = next((s.get("FW-CHECKSUM") for s in db.security if s.get("FW-CHECKSUM")), "")
+        print(f"  {db.short_name:18s} {db.type:11s} method={meth or '-':3s}"
+              + (f"  crc={crc}" if crc else ""))
+        for s in db.segments:
+            print(f"      seg {s.short_name:20s} src=0x{s.source_start_address:X}"
+                  f"  comp={s.compressed_size}  uncomp={s.uncompressed_size} "
+                  f"({_fmt_size(s.uncompressed_size)})")
+    if of.encrypted:
+        print("\nNote: FLASHDATA payload is compressed/encrypted (and signed) — not "
+              "plaintext flash. Decoding needs the Bosch method; out of scope here.")
+    if args.extract:
+        written = extract_raw(of, args.extract)
+        print(f"\nextracted {len(written)} raw block(s) to {args.extract}")
+        for w in written:
+            print(f"  {w}")
+    return 0
+
+
 def cmd_exportxdf(args) -> int:
     from .calib.mapdef import MapSet
     ms = MapSet.load_json(args.defs)
@@ -507,6 +554,12 @@ def main() -> int:
                    help="force byte order (default: infer from addresses)")
     s.add_argument("--limit", type=int, default=15, help="sample maps to print")
 
+    s = sub.add_parser("odx", help="Read an ODX-F flash container (structure + "
+                                   "security; raw block extract)")
+    s.add_argument("file")
+    s.add_argument("--extract", metavar="DIR",
+                   help="write each datablock's raw payload to DIR (may be encrypted)")
+
     args = p.parse_args()
     if not args.command:
         p.print_help()
@@ -524,6 +577,7 @@ def main() -> int:
         "analyze": cmd_analyze,
         "platform": cmd_platform,
         "a2l": cmd_a2l,
+        "odx": cmd_odx,
     }[args.command](args)
 
 
