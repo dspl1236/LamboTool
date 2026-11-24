@@ -12,6 +12,9 @@ dependencies = []
 [project.scripts]
 lambotool = "lambotool.cli:main"
 
+[project.gui-scripts]
+lambotool-gui = "lambotool.gui:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=7", "ruff"]
 
