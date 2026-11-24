@@ -20,6 +20,8 @@ from .checksum import (ALGOS, ChecksumRegion, ChecksumSpec, ScanHit,
                        crc32, crc32_bosch, crc32_zlib, scan_stored,
                        sum8, sum16_be, sum32_be, xor32_be)
 from .diffscan import DiffStats, discover
+from .fr import (FR_ARCHETYPES, FrArchetype, apply_labels, classify_map,
+                 lookup)
 from .header import CalHeader, asw_id, find_sentinels, parse_header
 from .image import CAL_BASE, CODE_BASE, DEVICE_SIZE, VIRT_BASE, EngineImage
 from .mapdef import Axis, MapDef, MapSet, dtype_size
@@ -37,4 +39,5 @@ __all__ = [
     "const_loads", "xrefs_to", "stored_pointers", "call_sites",
     "disassemble", "has_capstone", "analyze_checksum",
     "A2LFile", "parse_a2l", "a2l_to_mapset", "import_a2l",
+    "FrArchetype", "FR_ARCHETYPES", "classify_map", "apply_labels", "lookup",
 ]

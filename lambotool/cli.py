@@ -17,6 +17,7 @@ Usage::
     lambotool odx        <file.odx> [--extract <dir>]
     lambotool tricore    <file.hex|.bin> [--base <hex>] [--disasm <addr>]
     lambotool med9       <file.sgo>
+    lambotool label      <maps.json> [--suggest] [--apply <labels.json>] [--list]
 
 All commands are offline and read-only. Firmware paths are passed as arguments;
 nothing is written except the image / catalog files you name.
@@ -546,6 +547,53 @@ def cmd_med9(args) -> int:
     return 0
 
 
+def cmd_label(args) -> int:
+    import json
+    from .calib.fr import FR_ARCHETYPES, apply_labels, classify_map
+    from .calib.mapdef import MapSet
+
+    if args.list:
+        print("Funktionsrahmen archetype conventions "
+              "(KF=map, KL=curve; rpm×load unless noted):")
+        for a in FR_ARCHETYPES:
+            axes = "×".join(x for x in (a.x_axis, a.y_axis) if x)
+            print(f"  {a.key:10s} {a.kind:6s} {a.klass:9s} {a.unit:10s} "
+                  f"{axes:14s} {a.name}")
+        if not args.file:
+            return 0
+
+    if not args.file:
+        print("ERROR: a maps.json is required (or use --list alone)",
+              file=sys.stderr)
+        return 1
+    try:
+        ms = MapSet.load_json(args.file)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+    if args.apply:
+        raw = json.loads(Path(args.apply).read_text(encoding="utf-8"))
+        labels = {int(k, 16) if isinstance(k, str) else int(k): v
+                  for k, v in raw.items()}
+        n = apply_labels(ms, labels)
+        out = args.out or args.file
+        ms.save_json(out)
+        print(f"labelled {n} map(s) from {args.apply}; wrote {out}")
+        return 0
+
+    # default / --suggest: print geometry-based suggestions
+    print(f"{len(ms.maps)} map(s) in {args.file}:")
+    for m in ms.maps[:args.limit]:
+        klass, keys = classify_map(m)
+        geom = "scalar" if m.kind == "scalar" else f"{m.rows}x{m.cols}"
+        shortlist = ", ".join(keys[:5]) + ("…" if len(keys) > 5 else "")
+        print(f"  @0x{m.address:06X} {m.dtype:3s} {geom:7s} -> {klass}")
+        if args.suggest:
+            print(f"        candidates: {shortlist}")
+    return 0
+
+
 def cmd_exportxdf(args) -> int:
     from .calib.mapdef import MapSet
     ms = MapSet.load_json(args.defs)
@@ -667,6 +715,18 @@ def main() -> int:
                                     "(fmt 0x11: source/addresses/checksum)")
     s.add_argument("file")
 
+    s = sub.add_parser("label", help="Suggest / apply Funktionsrahmen labels on "
+                                     "discovered maps")
+    s.add_argument("file", nargs="?", help="map-definition JSON (from `diff`)")
+    s.add_argument("--list", action="store_true",
+                   help="print the FR archetype convention table")
+    s.add_argument("--suggest", action="store_true",
+                   help="print archetype candidates per map")
+    s.add_argument("--apply", metavar="LABELS.JSON",
+                   help="apply an {address: FR-key} label map and save")
+    s.add_argument("--out", help="output JSON for --apply (default: in place)")
+    s.add_argument("--limit", type=int, default=30, help="maps to print")
+
     args = p.parse_args()
     if not args.command:
         p.print_help()
@@ -687,6 +747,7 @@ def main() -> int:
         "odx": cmd_odx,
         "tricore": cmd_tricore,
         "med9": cmd_med9,
+        "label": cmd_label,
     }[args.command](args)
 
 

@@ -205,10 +205,28 @@ lambotool maps 470909049AT__1645.sgo --defs maps.json
 lambotool export-xdf maps.json --out 470909049.xdf --image 470909049AT__1645.sgo
 ```
 
-Candidate maps are emitted as `block` regions (address + raw length); turning
-them into dimensioned curves/maps with labels and scaling is the next slice
-(Funktionsrahmen conventions + code-bank pointer analysis). Definitions have a
-canonical JSON form and export to **TunerPro XDF**.
+Candidate maps are emitted as `block` regions (address + raw length). Definitions
+have a canonical JSON form and export to **TunerPro XDF**.
+
+### Funktionsrahmen labelling
+
+`lambotool label` helps turn discovered `block` regions into meaningful maps using
+Funktionsrahmen (FR) conventions — the Bosch Motronic / MED naming and structure
+scheme (`KF` = 2-D map, `KL` = curve; ignition `KFZW`, torque `KFMIOP`/`KFMIRL`,
+pedal `KFPED`, fuelling `LAMFA`/`KFLBTS`, boost `KFLDRL`, MAF `MLHFM`).
+
+```
+lambotool label --list                       # the FR archetype convention table
+lambotool label maps.json --suggest          # geometry-based class per map
+lambotool label maps.json --apply labels.json --out labelled.json
+```
+
+`--suggest` gives a geometry/axis *hint* per discovered map (scalar / 1-D curve /
+2-D rpm×load family) with candidate FR archetypes — a suggestion, not a definitive
+identification. `--apply` takes an `{address: FR-key}` map and sets each map's
+name, kind, unit and axis roles from the archetype. **Honest note:** the Aventador
+ECU is **Magneti Marelli**, not Bosch, so FR names are applied as interpretive
+*labels* and conventions — they are not the Marelli ECU's own internal identifiers.
 
 ### A2L / DAMOS import
 
