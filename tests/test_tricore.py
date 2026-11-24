@@ -8,13 +8,16 @@ the PFLASH device hint, and the raw-.bin loader.
 
 from __future__ import annotations
 
-import struct
-
 import pytest
 
 from lambotool.ihex import IHexImage, parse_ihex
-from lambotool.tricore import (TriCoreImage, classify_address, device_hint,
-                               has_capstone_tricore, disassemble)
+from lambotool.tricore import (
+    TriCoreImage,
+    classify_address,
+    device_hint,
+    disassemble,
+    has_capstone_tricore,
+)
 
 
 def _ihex_line(count, addr, rtype, data: bytes) -> str:

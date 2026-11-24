@@ -30,7 +30,7 @@ The classifier is deliberately confident only where there is ground truth
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import List, Tuple
 
 ERCOSEK_MAGIC = 0xAFFE0815     # classic Bosch ERCOSEK sync word (absent on Campi)

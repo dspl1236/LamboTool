@@ -44,7 +44,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO, List, Optional, Tuple
+from typing import List, Tuple
 
 HEADER_MAGIC = b"SGML Object File\x00"
 HEADER_LEN = 0x31

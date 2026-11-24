@@ -12,7 +12,13 @@ from __future__ import annotations
 import struct
 
 from lambotool.calib import (
-    Axis, EngineImage, MapDef, MapSet, asw_id, discover, find_sentinels,
+    Axis,
+    EngineImage,
+    MapDef,
+    MapSet,
+    asw_id,
+    discover,
+    find_sentinels,
     parse_header,
 )
 from lambotool.calib.image import CAL_BASE, DEVICE_SIZE

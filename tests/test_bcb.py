@@ -8,7 +8,7 @@ region derivation and the compressed-vs-raw detection.
 
 from __future__ import annotations
 
-from lambotool.bcb import BcbBlock, parse_bcb, xorff
+from lambotool.bcb import parse_bcb, xorff
 
 HEADER = (
     "[SOURCE]\nTEST_2Ng.S19 01.01.2020 10:00:00\n"

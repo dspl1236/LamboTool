@@ -30,9 +30,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import List, Tuple, Union
 
-from .sgo import ScanBlock, SgoScan, scan_sgo
+from .sgo import SgoScan, scan_sgo
 
 # Guard against a corrupt descriptor claiming an absurd device size.
 MAX_IMAGE = 0x4000000  # 64 MiB

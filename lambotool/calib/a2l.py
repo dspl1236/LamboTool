@@ -176,7 +176,8 @@ def _parse_axis_descr(s: _Stream) -> A2LAxis:
     s.next()                                   # input quantity
     ax.conversion = s.next() or ""
     ax.max_points = int(_num(s.next() or "0"))
-    s.next(); s.next()                         # lower, upper
+    s.next()                                   # lower
+    s.next()                                   # upper
     while True:
         t = s.next()
         if t is None or (t == "/end"):
@@ -202,7 +203,8 @@ def _parse_characteristic(s: _Stream) -> Optional[A2LCharacteristic]:
     c.record_layout = s.next() or ""
     s.next()                                   # max-diff
     c.conversion = s.next() or ""
-    s.next(); s.next()                         # lower, upper
+    s.next()                                   # lower
+    s.next()                                   # upper
     while True:
         t = s.next()
         if t is None:
@@ -250,12 +252,16 @@ def _parse_compu_method(s: _Stream) -> A2LCompuMethod:
         if t == "/begin":
             s.skip_block()
         elif t == "COEFFS_LINEAR":
-            a = _num(s.next() or "1"); b = _num(s.next() or "0")
+            a = _num(s.next() or "1")
+            b = _num(s.next() or "0")
             cm.factor, cm.offset, cm.linear = a, b, True
         elif t == "COEFFS":
-            a = _num(s.next() or "0"); b = _num(s.next() or "1")
-            c = _num(s.next() or "0"); d = _num(s.next() or "0")
-            e = _num(s.next() or "0"); f = _num(s.next() or "1")
+            a = _num(s.next() or "0")
+            b = _num(s.next() or "1")
+            c = _num(s.next() or "0")
+            d = _num(s.next() or "0")
+            e = _num(s.next() or "0")
+            f = _num(s.next() or "1")
             # INT = (a*P^2+b*P+c)/(d*P^2+e*P+f); linear iff a=d=e=0, b!=0:
             #   P = (INT*f - c)/b
             if a == 0 and d == 0 and e == 0 and b != 0:

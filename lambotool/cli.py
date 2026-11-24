@@ -160,8 +160,8 @@ def cmd_classify(args) -> int:
 
 
 def cmd_maps(args) -> int:
-    from .calib.image import EngineImage
     from .calib.header import find_sentinels, parse_header
+    from .calib.image import EngineImage
     from .calib.mapdef import MapSet
     try:
         img = EngineImage.load(args.image)
@@ -382,6 +382,7 @@ def cmd_platform(args) -> int:
 
 def cmd_a2l(args) -> int:
     import collections
+
     from .calib.a2l import import_a2l
     try:
         ms = import_a2l(args.file, endian=args.endian)
@@ -460,8 +461,13 @@ def cmd_odx(args) -> int:
 
 
 def cmd_tricore(args) -> int:
-    from .tricore import (TriCoreImage, classify_address, device_hint,
-                          disassemble, has_capstone_tricore)
+    from .tricore import (
+        TriCoreImage,
+        classify_address,
+        device_hint,
+        disassemble,
+        has_capstone_tricore,
+    )
     try:
         img = TriCoreImage.load(args.file, base=int(args.base, 16))
     except Exception as e:
@@ -549,6 +555,7 @@ def cmd_med9(args) -> int:
 
 def cmd_label(args) -> int:
     import json
+
     from .calib.fr import FR_ARCHETYPES, apply_labels, classify_map
     from .calib.mapdef import MapSet
 

@@ -15,17 +15,16 @@ completeness but not decoded — that is a later phase.
 from __future__ import annotations
 
 import datetime as _dt
-import json
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .decode import find_build_labels, has_mpc_marker
-from .identify import EcuInfo, identify_scan
+from .decode import find_build_labels
+from .identify import identify_scan
 from .knowledge import engine_ecu
-from .partnum import PartNumber, parse_part_number
-from .sgo import ScanBlock, SgoScan, is_sgo_file, scan_sgo
+from .partnum import parse_part_number
+from .sgo import SgoScan, is_sgo_file, scan_sgo
 
 
 def _frf_pn(stem: str):

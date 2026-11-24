@@ -14,8 +14,12 @@ import struct
 import pytest
 
 from lambotool.calib import (
-    analyze_checksum, call_sites, const_loads, find_crc_tables,
-    stored_pointers, xrefs_to,
+    analyze_checksum,
+    call_sites,
+    const_loads,
+    find_crc_tables,
+    stored_pointers,
+    xrefs_to,
 )
 from lambotool.calib.analyzer import _serialise_table, disassemble, has_capstone
 from lambotool.calib.image import CODE_BASE, DEVICE_SIZE, EngineImage

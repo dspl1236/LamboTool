@@ -1,0 +1,58 @@
+name: CI
+
+# Pure-stdlib toolkit: the core has no runtime dependencies, so CI just needs a
+# Python toolchain. We lint with a pinned ruff (deterministic rule set lives in
+# pyproject.toml) and run the 89-test suite across every supported interpreter.
+# The optional Capstone disassembly backend is exercised on the two newest
+# Pythons; the Tk GUI smoke tests run under xvfb where a display is available.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: pip install "ruff==0.17.5"
+      - run: ruff check .
+
+  test:
+    name: py${{ matrix.python-version }}${{ matrix.extras == 'dev,analyze' && ' +capstone' || '' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { python-version: "3.10", extras: "dev" }
+          - { python-version: "3.11", extras: "dev" }
+          - { python-version: "3.12", extras: "dev,analyze" }
+          - { python-version: "3.13", extras: "dev,analyze" }
+          - { python-version: "3.14", extras: "dev" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install Tk + xvfb (for the GUI smoke tests)
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb
+      - run: python -m pip install --upgrade pip
+      - name: Install (core + ${{ matrix.extras }})
+        run: pip install -e ".[${{ matrix.extras }}]"
+      - name: Run tests
+        run: xvfb-run -a python -m pytest -q
