@@ -11,6 +11,10 @@ definitions (canonical JSON + TunerPro XDF).
 
 from __future__ import annotations
 
+from .bootheader import BootHeader, CopySegment, parse_boot_header
+from .checksum import (ALGOS, ChecksumRegion, ChecksumSpec, ScanHit,
+                       crc32, crc32_bosch, crc32_zlib, scan_stored,
+                       sum8, sum16_be, sum32_be, xor32_be)
 from .diffscan import DiffStats, discover
 from .header import CalHeader, asw_id, find_sentinels, parse_header
 from .image import CAL_BASE, CODE_BASE, DEVICE_SIZE, VIRT_BASE, EngineImage
@@ -21,4 +25,8 @@ __all__ = [
     "CalHeader", "parse_header", "asw_id", "find_sentinels",
     "Axis", "MapDef", "MapSet", "dtype_size",
     "discover", "DiffStats",
+    "BootHeader", "CopySegment", "parse_boot_header",
+    "crc32", "crc32_bosch", "crc32_zlib",
+    "sum8", "sum16_be", "sum32_be", "xor32_be", "ALGOS",
+    "ChecksumRegion", "ChecksumSpec", "ScanHit", "scan_stored",
 ]
