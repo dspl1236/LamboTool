@@ -29,6 +29,19 @@ which is MIT-licensed and verified against the original `SGO Extract.exe`
 interoperability material published in that project — SGO container decode
 only, not immobiliser, component-protection or signature material.
 
+## MED9Tool — consulted as a reference only (no code copied)
+
+The Phase-2 calibration work (`lambotool/calib/`) consulted MED9Tool
+(<https://github.com/dspl1236/MED9Tool>) only as a *reference* for Bosch MED9.1
+/ Freescale MPC5554 conventions — the flash block layout, the ERCOSEK header
+sentinels, the Bosch CRC32 polynomial, and the general signature-scan
+methodology. **No MED9Tool source is copied into LamboTool.** All of
+`lambotool/calib/` is original; facts such as polynomials and documented offsets
+are re-derived independently, so no provenance from MED9Tool (or the upstreams
+it was itself transcribed from) attaches to this repository. A later Book-E
+analyzer slice may add **Capstone** (BSD) as an *optional* dependency; it will be
+credited here when it lands. No third-party dependency is added in this phase.
+
 ```
 MIT License
 

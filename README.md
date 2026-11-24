@@ -19,8 +19,9 @@ LamboTool reads these containers correctly: it places each block at its real
 device address and sizes the image to the true 2 MiB extent, with no ceiling,
 no truncation and no dropped blocks.
 
-> **Phase 1 (this release): read + catalog only.** Offline, read-only. No map
-> editing, no on-car read/flash, no SecurityAccess. See *Roadmap* below.
+> **Offline & read-only.** Phase 1 reads + catalogs flashdaten; Phase 2 (in
+> progress) adds offline **calibration** analysis — differential map discovery
+> and map definitions. No on-car read/flash and no SecurityAccess (Phase 3).
 
 ## Install
 
@@ -92,13 +93,48 @@ A VAG/Lamborghini part number is `PPP GGG SSS` + revision suffix: a 3-char
 **type/platform prefix**, a 3-digit **functional group**, a 3-digit sub-group.
 LamboTool classifies by Lamborghini's own numbering (engine = `909`).
 
+## Calibration (Phase 2, in progress)
+
+Phase 2 reverse-engineers the engine **calibration** bank, offline. The engine
+ECU is a Bosch **MED9.1-family** unit (MPC5554/5567, e200z6 PowerPC, classic
+Book E, big-endian — a structural hypothesis, not yet confirmed by strings).
+Neither bank is compressed: the calibration bank at `0x1C0000` is sparse, plain
+flash (entropy ~2.8, ~60–70 % erased `0xFF`), so maps are read directly.
+
+Maps are found by **differential discovery** across the ~700 calibration
+variants of one base part number. Variants are grouped by their ASW build id
+(the `L0…` token in the cal header, which fixes the layout); the cal bank is
+diffed within each group; and the varying regions are unioned across groups and
+clustered into candidate maps — the bytes that change between calibrations *are*
+the maps. The per-variant identity header is skipped automatically.
+
+```
+# Discover candidate maps across variants of one base PN -> defs JSON
+lambotool diff "…/Brand-L/470909049AT__1645.sgo" "…/470909049AT__1615.sgo" \
+               --json maps.json
+# …or point it at a directory of variants
+lambotool diff "…/Flashdaten_Lamborghini_20201020/…/Brand-L" --json maps.json
+
+# Inspect an image's cal header and list/read maps from a defs file
+lambotool maps 470909049AT__1645.sgo --defs maps.json
+
+# Export the definitions to a TunerPro XDF
+lambotool export-xdf maps.json --out 470909049.xdf --image 470909049AT__1645.sgo
+```
+
+Candidate maps are emitted as `block` regions (address + raw length); turning
+them into dimensioned curves/maps with labels and scaling is the next slice
+(Funktionsrahmen conventions + code-bank pointer analysis). Definitions have a
+canonical JSON form and export to **TunerPro XDF**.
+
 ## Firmware / data policy
 
 Everything under a flashdaten corpus is **untrusted extracted data and is never
-committed.** `*.sgo` / `*.frf` / `*.bin` / `*.zip` (and more) are gitignored;
-corpus paths are passed as arguments; readers run with `python -I`. Only the
-derived catalog (metadata: part numbers, sizes, build labels) under `docs/` is
-tracked — no firmware bytes.
+committed.** `*.sgo` / `*.frf` / `*.bin` / `*.zip` (plus datasheets `*.pdf` and
+generated map exports `*.xdf` / `*.a2l`) are gitignored; corpus paths are passed
+as arguments; readers run with `python -I`. Only the derived catalog (metadata:
+part numbers, sizes, build labels) under `docs/` is tracked — no firmware bytes,
+no datasheet content.
 
 ## Licensing / provenance
 
@@ -109,8 +145,17 @@ detection, keyed/LFSR coders, or the 1 MiB flash ceiling is used — LamboTool's
 plain XOR-FF decode and device-accurate assembly are its own. See
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-## Roadmap (not in Phase 1)
+The Phase-2 calibration code (`lambotool/calib/`) is LamboTool's own. MED9Tool
+was consulted only as a *reference* for MED9.1 / MPC5554 conventions (flash
+layout, ERCOSEK markers, the Bosch CRC32 polynomial, the signature-scan
+methodology); **no MED9Tool source is copied.** A later Book-E analyzer slice
+will use Capstone (BSD) as an optional extra — the core stays pure-stdlib.
 
-- **Phase 2** — calibration RE / map editing.
-- **Phase 3** — on-car read/flash + SecurityAccess key recovery (bench only;
-  this is a running engine — brick risk).
+## Roadmap
+
+- **Phase 2 (in progress)** — calibration RE. Done: differential map discovery,
+  map-definition model + TunerPro XDF export. Next: Bosch checksum (CRC32 +
+  ERCOSEK) identify/correct, Funktionsrahmen-based labelling, a Book-E pointer
+  analyzer (optional Capstone), and a GUI map editor.
+- **Phase 3 (not started)** — on-car read/flash + SecurityAccess key recovery
+  (bench only; this is a running engine — brick risk).

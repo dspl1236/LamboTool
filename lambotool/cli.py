@@ -3,10 +3,13 @@ lambotool command-line interface.
 
 Usage::
 
-    lambotool identify <file.sgo>
-    lambotool extract  <file.sgo> [--out <image.bin>]
-    lambotool catalog  <dir> [<dir> ...] [--json <out.json>] [--md <out.md>]
-    lambotool classify <part-number>
+    lambotool identify   <file.sgo>
+    lambotool extract    <file.sgo> [--out <image.bin>]
+    lambotool catalog    <dir> [<dir> ...] [--json <out.json>] [--md <out.md>]
+    lambotool classify   <part-number>
+    lambotool maps       <image> [--defs <maps.json>]
+    lambotool diff       <path> [<path> ...] [--json <maps.json>]
+    lambotool export-xdf <maps.json> [--out <out.xdf>] [--image <image>]
 
 All commands are offline and read-only. Firmware paths are passed as arguments;
 nothing is written except the image / catalog files you name.
@@ -148,6 +151,99 @@ def cmd_classify(args) -> int:
     return 0
 
 
+def cmd_maps(args) -> int:
+    from .calib.image import EngineImage
+    from .calib.header import find_sentinels, parse_header
+    from .calib.mapdef import MapSet
+    try:
+        img = EngineImage.load(args.image)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    h = parse_header(img.data, img.cal_base)
+    print(f"Image:        {args.image}")
+    print(f"Device size:  {_fmt_size(img.device_size)} (0x{img.device_size:06X})")
+    print(f"Code bank:    0x{img.code_base:06X}..0x{img.cal_base:06X}")
+    print(f"Cal bank:     0x{img.cal_base:06X}..0x{img.cal_end:06X}")
+    print(f"ASW id:       {h.asw_id or '-'}")
+    print(f"Label:        {h.label or '-'}")
+    print(f"Build date:   {h.build_date or '-'}")
+    print(f"Part number:  {h.part_number or '-'}")
+    cal = img.cal
+    nf = next((i for i, b in enumerate(cal) if b != 0xFF), None)
+    if nf is not None:
+        nl = next(i for i in range(len(cal) - 1, -1, -1) if cal[i] != 0xFF)
+        nonff = 100 * (1 - cal.count(0xFF) / len(cal))
+        print(f"Populated:    0x{img.cal_base + nf:06X}..0x{img.cal_base + nl:06X}  "
+              f"({nonff:.0f}% non-0xFF)")
+    for name, offs in find_sentinels(img.data).items():
+        if offs:
+            print(f"{name}: " + ", ".join(f"0x{o:06X}" for o in offs[:8]))
+    if args.defs:
+        ms = MapSet.load_json(args.defs)
+        print(f"\nDefs: {len(ms.maps)} maps ({args.defs})")
+        for m in ms.maps:
+            extra = ""
+            if m.kind == "scalar":
+                try:
+                    extra = f"  = {m.read(img.data)}"
+                except Exception:
+                    pass
+            print(f"  {m.name:16s} @0x{m.address:06X}  {m.kind:7s} {m.dtype} "
+                  f"{m.rows}x{m.cols}  src={m.source}{extra}")
+    return 0
+
+
+def cmd_diff(args) -> int:
+    from .calib.diffscan import discover
+    from .calib.image import EngineImage
+    paths = []
+    for a in args.paths:
+        p = Path(a)
+        if p.is_dir():
+            for pat in ("*.sgo", "*.sgm", "*.bin"):
+                paths.extend(sorted(p.glob(pat)))
+        else:
+            paths.append(p)
+    imgs = []
+    for p in paths:
+        try:
+            imgs.append(EngineImage.load(p))
+        except Exception as e:
+            print(f"  skip {p.name}: {e}", file=sys.stderr)
+    if len(imgs) < 2:
+        print("ERROR: diff needs at least 2 images (files or a directory of them)",
+              file=sys.stderr)
+        return 1
+    ms, st = discover(imgs, gap=args.gap, min_len=args.min_len,
+                      skip_header=args.skip_header)
+    print(f"Images: {len(imgs)}   ASW groups: {len(st.groups)}")
+    for asw, n in sorted(st.groups.items(), key=lambda kv: -kv[1]):
+        print(f"  {asw}: {n}")
+    print(f"Changed cal bytes: {st.changed_bytes}   populated: {st.populated_bytes}")
+    print(f"Candidate maps:    {st.candidate_count}")
+    if args.json:
+        ms.save_json(args.json)
+        print(f"wrote {args.json}")
+    for m in ms.maps[:20]:
+        print(f"  {m.name} @0x{m.address:06X}  {m.kind} {m.rows}x{m.cols} {m.dtype}")
+    if len(ms.maps) > 20:
+        print(f"  ... (+{len(ms.maps) - 20} more)")
+    return 0
+
+
+def cmd_exportxdf(args) -> int:
+    from .calib.mapdef import MapSet
+    ms = MapSet.load_json(args.defs)
+    if args.image:
+        from .calib.image import EngineImage
+        ms.image_size = EngineImage.load(args.image).device_size
+    out = args.out or str(Path(args.defs).with_suffix(".xdf"))
+    Path(out).write_text(ms.to_xdf(), encoding="utf-8")
+    print(f"wrote {out}  ({len(ms.maps)} items)")
+    return 0
+
+
 # ── entry point ───────────────────────────────────────────────────────────────
 
 def main() -> int:
@@ -185,6 +281,26 @@ def main() -> int:
     s = sub.add_parser("classify", help="Classify a bare part number (no file needed)")
     s.add_argument("pn")
 
+    s = sub.add_parser("maps", help="Show a cal image header; list maps from a defs file")
+    s.add_argument("image")
+    s.add_argument("--defs", help="map-definition JSON to list/read against the image")
+
+    s = sub.add_parser("diff", help="Differential map discovery across cal variants")
+    s.add_argument("paths", nargs="+", metavar="path",
+                   help="SGO/.bin files or a directory of them (same base PN)")
+    s.add_argument("--json", help="write candidate map defs to this JSON")
+    s.add_argument("--gap", type=int, default=8,
+                   help="merge varying bytes separated by <= this many bytes (default 8)")
+    s.add_argument("--min-len", type=int, default=2, dest="min_len",
+                   help="ignore varying runs shorter than this (default 2)")
+    s.add_argument("--skip-header", type=int, default=0x200, dest="skip_header",
+                   help="ignore the first N cal bytes (identity/structural header; default 512)")
+
+    s = sub.add_parser("export-xdf", help="Export a map-definition JSON to TunerPro XDF")
+    s.add_argument("defs")
+    s.add_argument("--out", "-o", help="output .xdf path (default: <defs>.xdf)")
+    s.add_argument("--image", help="image to size the XDF region to (optional)")
+
     args = p.parse_args()
     if not args.command:
         p.print_help()
@@ -195,6 +311,9 @@ def main() -> int:
         "extract": cmd_extract,
         "catalog": cmd_catalog,
         "classify": cmd_classify,
+        "maps": cmd_maps,
+        "diff": cmd_diff,
+        "export-xdf": cmd_exportxdf,
     }[args.command](args)
 
 
