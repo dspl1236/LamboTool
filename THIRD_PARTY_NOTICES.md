@@ -50,6 +50,18 @@ including all of `lambotool/calib/analyzer.py`'s table/xref detection, is
 pure-standard-library and works without it. Capstone is not vendored; no
 Capstone source is included in this repository.
 
+## Funktionsrahmen material — consulted as a reference only (no content copied)
+
+The Funktionsrahmen convention table in `lambotool/calib/fr.py` (common Bosch
+Motronic / MED map archetypes and their naming/structure conventions) was
+re-derived as *facts and conventions* from public Funktionsrahmen material — the
+NefMoto-forum "Translated Funktionsrahmen Modules" (Motronic ME7.1, translated by
+forum member *TTQS*) and the MED9.1 TFSI Funktionsrahmen. **No Funktionsrahmen
+text or diagrams are copied into LamboTool**; only the identifier conventions
+(e.g. `KF` = Kennfeld / map, `KL` = Kennlinie / curve, and the common map names)
+are used, applied as interpretive labels. Those documents are third-party
+copyright and are not included in this repository.
+
 ```
 MIT License
 
