@@ -15,6 +15,7 @@ Usage::
     lambotool platform   <file.sgo> [<file.sgo> ...]
     lambotool a2l        <file.a2l> [--json <maps.json>] [--xdf <out.xdf>]
     lambotool odx        <file.odx> [--extract <dir>]
+    lambotool tricore    <file.hex|.bin> [--base <hex>] [--disasm <addr>]
 
 All commands are offline and read-only. Firmware paths are passed as arguments;
 nothing is written except the image / catalog files you name.
@@ -456,6 +457,53 @@ def cmd_odx(args) -> int:
     return 0
 
 
+def cmd_tricore(args) -> int:
+    from .tricore import (TriCoreImage, classify_address, device_hint,
+                          disassemble, has_capstone_tricore)
+    try:
+        img = TriCoreImage.load(args.file, base=int(args.base, 16))
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    hx = img.ihex
+    print(f"File:         {Path(args.file).name}")
+    print(f"Content:      {_fmt_size(hx.total_bytes)} in {len(hx.segments)} "
+          f"segment(s)" + (f", {hx.bad_lines} bad line(s)" if hx.bad_lines else ""))
+    if hx.segments:
+        print(f"Address span: 0x{hx.min_address:08X}..0x{hx.max_address:08X}")
+    print("Regions:")
+    for name, start, end, nbytes in img.region_summary():
+        print(f"  0x{start:08X}..0x{end:08X}  {_fmt_size(nbytes):>9s}  {name}")
+    print(f"PFLASH:       {_fmt_size(img.pflash_bytes)}  -> {device_hint(img.pflash_bytes)}")
+
+    if args.disasm is not None:
+        try:
+            at = int(args.disasm, 16)
+        except ValueError:
+            print(f"ERROR: --disasm wants a hex address, got {args.disasm!r}",
+                  file=sys.stderr)
+            return 1
+        if not has_capstone_tricore():
+            print("\nTriCore disassembly unavailable (needs capstone >= 5.0 with "
+                  "TriCore):  pip install lambotool[analyze]")
+            return 1
+        data = img.read(at, args.count * 4)
+        if data is None:
+            print(f"\n0x{at:08X} is not within a loaded segment "
+                  f"({classify_address(at)}).", file=sys.stderr)
+            return 1
+        print(f"\nDisassembly @0x{at:08X} ({classify_address(at)}, TriCore {args.isa}):")
+        lines = disassemble(data, 0, args.count, addr=at, isa=args.isa)
+        for line in lines:
+            print("  " + line)
+        if not lines:
+            print("  (no instructions decoded here — likely a header/data region, "
+                  "or wrong --isa)")
+    elif not has_capstone_tricore():
+        print("\n(install Capstone >= 5.0 for --disasm:  pip install lambotool[analyze])")
+    return 0
+
+
 def cmd_exportxdf(args) -> int:
     from .calib.mapdef import MapSet
     ms = MapSet.load_json(args.defs)
@@ -560,6 +608,19 @@ def main() -> int:
     s.add_argument("--extract", metavar="DIR",
                    help="write each datablock's raw payload to DIR (may be encrypted)")
 
+    s = sub.add_parser("tricore", help="Load a TriCore/AURIX dump (.hex/.bin); "
+                                       "map it; optional disassembly")
+    s.add_argument("file")
+    s.add_argument("--base", default="0x80000000",
+                   help="base address for a raw .bin (default 0x80000000 PFLASH)")
+    s.add_argument("--disasm", metavar="HEXADDR",
+                   help="disassemble at this address (needs Capstone TriCore)")
+    s.add_argument("--isa", default="162",
+                   choices=["110", "120", "130", "131", "160", "161", "162"],
+                   help="TriCore ISA: 162=AURIX/MG1 (default), 131=TC1797/MED17.1")
+    s.add_argument("--count", type=int, default=32,
+                   help="instructions to disassemble (default 32)")
+
     args = p.parse_args()
     if not args.command:
         p.print_help()
@@ -578,6 +639,7 @@ def main() -> int:
         "platform": cmd_platform,
         "a2l": cmd_a2l,
         "odx": cmd_odx,
+        "tricore": cmd_tricore,
     }[args.command](args)
 
 
