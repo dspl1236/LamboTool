@@ -122,6 +122,33 @@ A VAG/Lamborghini part number is `PPP GGG SSS` + revision suffix: a 3-char
 **type/platform prefix**, a 3-digit **functional group**, a 3-digit sub-group.
 LamboTool classifies by Lamborghini's own numbering (engine = `909`).
 
+## Platform fingerprinting
+
+`lambotool platform <file.sgo> …` names the ECU **platform** (supplier + MCU
+family) from the container structure, and — for the plain XOR-FF images it can
+decode — from in-image markers. It is the unified toolkit's front door: one
+classifier for the whole Lamborghini range, with honest confidence.
+
+```
+lambotool platform 470909049AB__1540.sgo                 # one file, full evidence
+lambotool platform *.sgo                                 # batch: one line each
+```
+
+Grounded platforms:
+
+| Model | Platform | How it's told apart |
+| --- | --- | --- |
+| **Aventador** V12 | **Magneti Marelli (Campi)** | plain XOR-FF, 2 MiB, `code@0x40000` + `cal@0x1C0000`, reflected zlib CRC, no ERCOSEK, `MPCH7Fx` IDs |
+| **Gallardo / R8** V10 | **Bosch MED9.1.x** | keyed container (`fmt 0x11`), code mapped `@0x404000`, ~4.5 MiB, MPC5554 |
+| **Huracán / Urus** + MG1 fleet | **Bosch TriCore (MED17 / MG1)** | large device / high map; *flagged, not firmly identified* (TriCore container not modelled yet) |
+
+The classifier is confident only where there is ground truth (Marelli/Campi
+engine and Bosch MED9); large non-engine modules (e.g. instrument clusters) are
+reported as such rather than mislabelled, and TriCore units are flagged at low
+confidence as a pointer to future work. The Aventador being Marelli/Campi (the
+Murciélago's supplier, Campi Bisenzio plant) is corroborated by tuning-industry
+ECU databases, which list `470909049` under manufacturer "Campi".
+
 ## Calibration (Phase 2, in progress)
 
 Phase 2 reverse-engineers the engine **calibration** bank, offline. The engine
