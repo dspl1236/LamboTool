@@ -1,5 +1,7 @@
 # LamboTool
 
+[![CI](https://github.com/dspl1236/LamboTool/actions/workflows/ci.yml/badge.svg)](https://github.com/dspl1236/LamboTool/actions/workflows/ci.yml)
+
 A read + catalog toolkit for **Lamborghini ECU flashdaten**.
 
 Lamborghini ships its ODIS flashdaten as `SGO` (SGML Object File) containers,

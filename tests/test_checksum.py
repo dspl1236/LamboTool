@@ -11,8 +11,15 @@ from __future__ import annotations
 import struct
 
 from lambotool.calib import (
-    ChecksumRegion, ChecksumSpec, EngineImage, crc32_bosch, crc32_zlib,
-    parse_boot_header, scan_stored, sum8, sum16_be, sum32_be,
+    ChecksumRegion,
+    ChecksumSpec,
+    crc32_bosch,
+    crc32_zlib,
+    parse_boot_header,
+    scan_stored,
+    sum8,
+    sum16_be,
+    sum32_be,
 )
 from lambotool.calib.checksum import crc32
 from lambotool.calib.image import CAL_BASE, CODE_BASE, DEVICE_SIZE

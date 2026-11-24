@@ -26,9 +26,8 @@ from __future__ import annotations
 import json
 import queue
 import threading
-from pathlib import Path
-
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import __version__

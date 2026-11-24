@@ -1,10 +1,8 @@
 """Unit tests that need no firmware corpus."""
 
-from lambotool.decode import (assemble_image, decode_block, find_build_labels,
-                              has_mpc_marker, xorff)
+from lambotool.decode import assemble_image, decode_block, find_build_labels, has_mpc_marker, xorff
 from lambotool.knowledge import engine_ecu, known_mcu
 from lambotool.partnum import parse_part_number
-
 
 # ── part-number parsing / classification ─────────────────────────────────────
 

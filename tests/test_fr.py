@@ -7,8 +7,7 @@ applying FR labels onto a MapSet — all without firmware.
 
 from __future__ import annotations
 
-from lambotool.calib.fr import (FR_ARCHETYPES, apply_labels, classify_map,
-                                lookup)
+from lambotool.calib.fr import FR_ARCHETYPES, apply_labels, classify_map, lookup
 from lambotool.calib.mapdef import MapDef, MapSet
 
 
