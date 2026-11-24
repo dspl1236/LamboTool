@@ -27,8 +27,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-_XSI_TYPE = "{http://www.w3.org/2001/XMLSchema-instance}type"
-
 
 def _txt(el: Optional[ET.Element], tag: str, default: str = "") -> str:
     if el is None:
