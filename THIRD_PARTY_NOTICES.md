@@ -38,9 +38,17 @@ sentinels, the Bosch CRC32 polynomial, and the general signature-scan
 methodology. **No MED9Tool source is copied into LamboTool.** All of
 `lambotool/calib/` is original; facts such as polynomials and documented offsets
 are re-derived independently, so no provenance from MED9Tool (or the upstreams
-it was itself transcribed from) attaches to this repository. A later Book-E
-analyzer slice may add **Capstone** (BSD) as an *optional* dependency; it will be
-credited here when it lands. No third-party dependency is added in this phase.
+it was itself transcribed from) attaches to this repository.
+
+## Capstone (BSD-3-Clause) — optional disassembly backend
+
+`lambotool analyze --disasm` uses **Capstone** (<https://www.capstone-engine.org>)
+to disassemble Book-E PowerPC when it is installed (`pip install
+lambotool[analyze]`). Capstone is BSD-3-Clause licensed and is an *optional*
+runtime dependency only — it is imported lazily and the rest of LamboTool,
+including all of `lambotool/calib/analyzer.py`'s table/xref detection, is
+pure-standard-library and works without it. Capstone is not vendored; no
+Capstone source is included in this repository.
 
 ```
 MIT License
