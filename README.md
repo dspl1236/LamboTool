@@ -185,6 +185,26 @@ extra) `--disasm <addr>` disassembles TriCore code — `--isa 162` for AURIX/MG1
 (the default), `131` for TC1797/MED17.1. Read-only inspection only; it does not
 touch the signed / HSM-protected flashing path.
 
+## MED9 BCB blocks
+
+The Gallardo / Audi R8 V10 **MED9.1.x** engine (e.g. `420910552`) stores each SGO
+block (`format 0x11`) as an XOR-FF'd **BCB Type1** (Bosch) container — an ASCII
+section header plus a compressed binary payload. `lambotool med9 <file.sgo>`
+reads that container layer:
+
+```
+lambotool med9 420910552E__0040.sgo
+```
+
+Per block it recovers the source `.S19`, the stored checksum, the Bosch format
+string (`BCB Type1 (C) R. Bosch GmbH 2000 …`) and the real flash region
+(`START_ADDRESS`..`END_ADDRESS`). The payload is **compressed** (the region is
+larger than the stored bytes — a size change means compression, not encryption),
+so this is the container layer, **not** plaintext flash: decompressing the BCB
+stream is a separate, unimplemented step, and `med9` is honest about that — it
+maps the block structure (addresses, checksums, extents) without fabricating an
+image.
+
 ## Calibration (Phase 2, in progress)
 
 Phase 2 reverse-engineers the engine **calibration** bank, offline. The engine

@@ -16,6 +16,7 @@ Usage::
     lambotool a2l        <file.a2l> [--json <maps.json>] [--xdf <out.xdf>]
     lambotool odx        <file.odx> [--extract <dir>]
     lambotool tricore    <file.hex|.bin> [--base <hex>] [--disasm <addr>]
+    lambotool med9       <file.sgo>
 
 All commands are offline and read-only. Firmware paths are passed as arguments;
 nothing is written except the image / catalog files you name.
@@ -504,6 +505,47 @@ def cmd_tricore(args) -> int:
     return 0
 
 
+def cmd_med9(args) -> int:
+    from .bcb import parse_bcb
+    from .sgo import SGO
+
+    def _g(b, k):
+        return b[k] if isinstance(b, dict) else getattr(b, k, None)
+
+    try:
+        s = SGO(args.file)
+        s.parse()
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    print(f"File:         {Path(args.file).name}")
+    print(f"IDENT:        {getattr(s, 'name', '-')}  v{getattr(s, 'version', '-')}")
+    print(f"Blocks:       {len(s.blocks)}")
+    any_bcb = False
+    for i, b in enumerate(s.blocks):
+        fmt = _g(b, "format")
+        if fmt != 0x11:
+            print(f"  [{i}] fmt=0x{fmt:02X}  (not a BCB/MED9 block)")
+            continue
+        data = _g(b, "data") or b""
+        decomp = _g(b, "decomp_be") or 0
+        blk = parse_bcb(data)
+        any_bcb = True
+        print(f"  [{i}] BCB  src={blk.source or '-'}")
+        print(f"       format:   {blk.format or '-'}")
+        print(f"       region:   0x{blk.start_address:06X}..0x{blk.end_address:06X} "
+              f"({_fmt_size(blk.region_size)})")
+        print(f"       checksum: {blk.checksum or '-'}")
+        print(f"       payload:  {_fmt_size(len(blk.payload))} stored"
+              f"{' (compressed)' if blk.is_compressed else ''}"
+              f"  -> {_fmt_size(decomp or blk.region_size)} flash")
+    if any_bcb:
+        print("\nNote: the BCB payload is compressed (BCB Type1, Bosch) — the "
+              "container/addresses/checksum are read, but decompressing to "
+              "plaintext flash is a separate step, not implemented here.")
+    return 0
+
+
 def cmd_exportxdf(args) -> int:
     from .calib.mapdef import MapSet
     ms = MapSet.load_json(args.defs)
@@ -621,6 +663,10 @@ def main() -> int:
     s.add_argument("--count", type=int, default=32,
                    help="instructions to disassemble (default 32)")
 
+    s = sub.add_parser("med9", help="Read MED9 BCB Type1 blocks from an SGO "
+                                    "(fmt 0x11: source/addresses/checksum)")
+    s.add_argument("file")
+
     args = p.parse_args()
     if not args.command:
         p.print_help()
@@ -640,6 +686,7 @@ def main() -> int:
         "a2l": cmd_a2l,
         "odx": cmd_odx,
         "tricore": cmd_tricore,
+        "med9": cmd_med9,
     }[args.command](args)
 
 
