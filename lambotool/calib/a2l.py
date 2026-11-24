@@ -38,11 +38,18 @@ from .mapdef import Axis, MapDef, MapSet
 # ASAP2 element type -> LamboTool dtype
 _A2L_DTYPE = {
     "UBYTE": "u8", "SBYTE": "s8", "UWORD": "u16", "SWORD": "s16",
-    "ULONG": "u32", "SLONG": "s32", "A_UINT64": "u32", "A_INT64": "s32",
-    "FLOAT32_IEEE": "f32",
+    "ULONG": "u32", "SLONG": "s32", "A_UINT64": "u64", "A_INT64": "s64",
+    "FLOAT32_IEEE": "f32", "FLOAT64_IEEE": "f64",
 }
 _TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|\S+')
-_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+# Match a quoted string (kept) OR a /* */ or // comment (removed). Matching the
+# string first protects comment-like text inside strings (e.g. "http://…").
+_COMMENT_RE = re.compile(r'"(?:[^"\\]|\\.)*"|/\*.*?\*/|//[^\n]*', re.DOTALL)
+
+
+def _strip_comments(text: str) -> str:
+    return _COMMENT_RE.sub(
+        lambda m: m.group(0) if m.group(0)[:1] == '"' else " ", text)
 
 
 def _num(tok: str) -> float:
@@ -309,7 +316,7 @@ def _parse_record_layout_block(s: _Stream):
 
 def parse_a2l(text: str) -> A2LFile:
     """Parse an A2L document (already read as text) into an :class:`A2LFile`."""
-    text = _COMMENT_RE.sub(" ", text)
+    text = _strip_comments(text)
     s = _Stream(text)
     a2l = A2LFile()
     rl_dtype: Dict[str, str] = {}

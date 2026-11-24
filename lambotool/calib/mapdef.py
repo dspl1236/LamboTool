@@ -25,6 +25,8 @@ DTYPES = {
     "u16": (">H", 2, False, False), "s16": (">h", 2, True, False),
     "u32": (">I", 4, False, False), "s32": (">i", 4, True, False),
     "f32": (">f", 4, True, True),
+    "u64": (">Q", 8, False, False), "s64": (">q", 8, True, False),
+    "f64": (">d", 8, True, True),
 }
 
 

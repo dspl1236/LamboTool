@@ -121,3 +121,34 @@ def test_measurement_is_skipped():
 
 def test_source_tagged_a2l():
     assert all(m.source == "a2l" for m in _mapset().maps)
+
+
+def test_line_comments_do_not_corrupt_parse():
+    # a // comment containing /begin must not be parsed as structure
+    a = parse_a2l(
+        "// commented /begin CHARACTERISTIC fake\n"
+        '/begin CHARACTERISTIC Real "d" VALUE 0x1000 RL 0 CM 0 255\n'
+        "/end CHARACTERISTIC\n")
+    assert [c.name for c in a.characteristics] == ["Real"]
+
+
+def test_comment_markers_inside_strings_are_kept():
+    a = parse_a2l(
+        '/begin CHARACTERISTIC C "see http://x // y /* z */ end" '
+        "VALUE 0x20 RL 0 CM 0 255\n/end CHARACTERISTIC\n")
+    assert a.characteristics[0].description == "see http://x // y /* z */ end"
+
+
+def test_64bit_dtype_is_8_bytes_not_misread():
+    from lambotool.calib.mapdef import dtype_size
+    a2l = (
+        '/begin PROJECT P "" /begin MODULE M ""\n'
+        "/begin RECORD_LAYOUT RL64\n"
+        "  FNC_VALUES 1 A_UINT64 COLUMN_DIR DIRECT\n"
+        "/end RECORD_LAYOUT\n"
+        '/begin COMPU_METHOD CM "" IDENTICAL "%.0" "" /end COMPU_METHOD\n'
+        '/begin CHARACTERISTIC V "" VALUE 0x100 RL64 0 CM 0 65535\n'
+        "/end CHARACTERISTIC\n/end MODULE /end PROJECT\n")
+    ms = a2l_to_mapset(parse_a2l(a2l))
+    m = next(m for m in ms.maps if m.name == "V")
+    assert m.dtype == "u64" and dtype_size("u64") == 8
