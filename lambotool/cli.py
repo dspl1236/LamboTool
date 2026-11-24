@@ -10,6 +10,7 @@ Usage::
     lambotool maps       <image> [--defs <maps.json>]
     lambotool diff       <path> [<path> ...] [--json <maps.json>]
     lambotool export-xdf <maps.json> [--out <out.xdf>] [--image <image>]
+    lambotool checksum   <image> [--scan] [--algo <name>]
 
 All commands are offline and read-only. Firmware paths are passed as arguments;
 nothing is written except the image / catalog files you name.
@@ -232,6 +233,65 @@ def cmd_diff(args) -> int:
     return 0
 
 
+def cmd_checksum(args) -> int:
+    from .calib.bootheader import parse_boot_header
+    from .calib.checksum import ALGOS, ChecksumRegion, scan_stored
+    from .calib.image import EngineImage
+    try:
+        img = EngineImage.load(args.image)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    d = img.data
+    h = parse_boot_header(d, img.code_base)
+    print(f"Image:        {args.image}")
+    print(f"Device size:  {_fmt_size(img.device_size)} (0x{img.device_size:06X})")
+    print(f"Build label:  {h.build_label or '-'}")
+    print(f"Build date:   {h.build_date or '-'}")
+    print(f"ASW part no:  {h.asw_pn or '-'}")
+    print(f"Cal pointer:  0x{h.cal_pointer:06X}")
+    print(f"Content end:  0x{h.content_end:06X}  (code content 0x{img.code_base:06X}..0x{h.content_end:06X})")
+    print(f"Overlay base: 0x{h.overlay_base:08X}")
+    if h.table_offset is not None:
+        print(f"Copy table:   @0x{h.table_offset:06X}  "
+              f"{len(h.segments)} segments "
+              f"({len(h.resident_segments)} resident, {len(h.ram_init_segments)} RAM-init)")
+        for s in h.segments:
+            kind = "resident" if s.resident else ("ram-init" if s.is_ram_init else "other")
+            print(f"    src=0x{s.src:08X} dst=0x{s.dst:08X} len=0x{s.length:06X}  {kind}")
+    else:
+        print("Copy table:   (not found)")
+
+    region = h.content_region()
+    print(f"\nCode content region: {region.name} "
+          f"0x{region.start:06X}..0x{region.end:06X} (0x{region.end - region.start:X} bytes)")
+    names = [args.algo] if args.algo else list(ALGOS)
+    blob = region.slice(d)
+    for a in names:
+        if a not in ALGOS:
+            print(f"ERROR: unknown algo {a!r}; choose from {', '.join(ALGOS)}",
+                  file=sys.stderr)
+            return 1
+        print(f"  {a:12s} = 0x{ALGOS[a](blob):08X}")
+
+    if args.scan:
+        regions = [region,
+                   ChecksumRegion("code_full", img.code_base, img.cal_base),
+                   ChecksumRegion("cal", img.cal_base, img.cal_end)]
+        hits = scan_stored(d, regions, names if args.algo else None)
+        print("\nStored-checksum scan:")
+        if hits:
+            for hit in hits:
+                print(f"  {hit.region}/{hit.algo} = 0x{hit.value:08X} "
+                      f"stored @0x{hit.stored_at:06X} ({hit.endian})")
+        else:
+            print("  no common algorithm over these regions is stored as a word "
+                  "in the image")
+            print("  (the on-ECU checksum algo/slot is not yet confirmed; needs the "
+                  "checksum routine disassembled)")
+    return 0
+
+
 def cmd_exportxdf(args) -> int:
     from .calib.mapdef import MapSet
     ms = MapSet.load_json(args.defs)
@@ -301,6 +361,13 @@ def main() -> int:
     s.add_argument("--out", "-o", help="output .xdf path (default: <defs>.xdf)")
     s.add_argument("--image", help="image to size the XDF region to (optional)")
 
+    s = sub.add_parser("checksum", help="Show the boot header / copy table and "
+                                        "compute (and optionally locate) checksums")
+    s.add_argument("image")
+    s.add_argument("--scan", action="store_true",
+                   help="search the image for a stored word matching each checksum")
+    s.add_argument("--algo", help="restrict to one algorithm (default: all)")
+
     args = p.parse_args()
     if not args.command:
         p.print_help()
@@ -314,6 +381,7 @@ def main() -> int:
         "maps": cmd_maps,
         "diff": cmd_diff,
         "export-xdf": cmd_exportxdf,
+        "checksum": cmd_checksum,
     }[args.command](args)
 
 

@@ -127,6 +127,33 @@ them into dimensioned curves/maps with labels and scaling is the next slice
 (Funktionsrahmen conventions + code-bank pointer analysis). Definitions have a
 canonical JSON form and export to **TunerPro XDF**.
 
+### Boot header & checksums
+
+The code bank opens with a boot header at `0x40000` — build label, ASW/HW part
+number (`470907552`), a calibration pointer (`0x1C0000`), a flash-driver routine,
+and a **copy/segment table** of `(source, dest, length)` triplets (flash→RAM
+startup copies), zero-terminated. A header word at `0x40020` points to the end of
+the programmed code-bank content. This layout is verified across ASW builds; it
+is **not** a Bosch ERCOSEK header (the `AFFE0815` / `5A5A5A5A` markers are absent
+on this ECU).
+
+```
+# Show the boot header + copy table, compute checksums over the code content,
+# and (with --scan) search the image for a stored matching word
+lambotool checksum 470909049AG__1501.sgo --scan
+```
+
+`lambotool/calib/checksum.py` provides LamboTool-original CRC-32 primitives
+(a general table-driven CRC parameterised by polynomial / init / reflection /
+final-xor, with `crc32_bosch` = the MPEG-2 convention on poly `0x04C11DB7` and
+`crc32_zlib` = the reflected convention), additive/xor sums, and a
+`ChecksumSpec` compute/verify/apply framework. **Honest status:** no common
+algorithm over the obvious code/cal regions is stored as a plain word in the
+image, so the exact on-ECU checksum algorithm and storage slot are not yet
+confirmed — pinning them needs the checksum routine disassembled (the Book-E
+analyzer slice). `checksum --scan` is the locator used for that search; it does
+not fabricate a "verified" result.
+
 ## Firmware / data policy
 
 Everything under a flashdaten corpus is **untrusted extracted data and is never
@@ -154,8 +181,10 @@ will use Capstone (BSD) as an optional extra — the core stays pure-stdlib.
 ## Roadmap
 
 - **Phase 2 (in progress)** — calibration RE. Done: differential map discovery,
-  map-definition model + TunerPro XDF export. Next: Bosch checksum (CRC32 +
-  ERCOSEK) identify/correct, Funktionsrahmen-based labelling, a Book-E pointer
-  analyzer (optional Capstone), and a GUI map editor.
+  map-definition model + TunerPro XDF export, boot-header / copy-table reader,
+  CRC-32 + sum primitives and a checksum compute/verify/apply framework with a
+  stored-checksum locator. Next: confirm the on-ECU checksum algorithm/slot (via
+  the analyzer), Funktionsrahmen-based labelling, a Book-E pointer analyzer
+  (optional Capstone), and a GUI map editor.
 - **Phase 3 (not started)** — on-car read/flash + SecurityAccess key recovery
   (bench only; this is a running engine — brick risk).
