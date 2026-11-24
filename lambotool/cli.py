@@ -11,6 +11,7 @@ Usage::
     lambotool diff       <path> [<path> ...] [--json <maps.json>]
     lambotool export-xdf <maps.json> [--out <out.xdf>] [--image <image>]
     lambotool checksum   <image> [--scan] [--algo <name>]
+    lambotool analyze    <image> [--disasm <addr>] [--count <n>]
 
 All commands are offline and read-only. Firmware paths are passed as arguments;
 nothing is written except the image / catalog files you name.
@@ -292,6 +293,58 @@ def cmd_checksum(args) -> int:
     return 0
 
 
+def cmd_analyze(args) -> int:
+    from .calib.analyzer import analyze_checksum, disassemble, has_capstone
+    from .calib.image import EngineImage
+    try:
+        img = EngineImage.load(args.image)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    d = img.data
+    print(f"Image:        {args.image}")
+    print(f"Device size:  {_fmt_size(img.device_size)} (0x{img.device_size:06X})")
+
+    if args.disasm is not None:
+        try:
+            off = int(args.disasm, 16)
+        except ValueError:
+            print(f"ERROR: --disasm wants a hex offset, got {args.disasm!r}",
+                  file=sys.stderr)
+            return 1
+        if not has_capstone():
+            print("Capstone not installed; disassembly unavailable.")
+            print("  install with:  pip install lambotool[analyze]")
+            return 1
+        print(f"\nDisassembly @0x{off:06X} ({args.count} instrs):")
+        for line in disassemble(d, off, args.count):
+            print("  " + line)
+        return 0
+
+    res = analyze_checksum(img)
+    print("\nCRC-32 facility:")
+    if not res.crc_tables:
+        print("  no embedded CRC-32 table found")
+        return 0
+    for t in res.crc_tables:
+        fam = f" [{t.algo_family}]" if t.algo_family else ""
+        print(f"  table @0x{t.offset:06X}  {t.label} poly=0x{t.poly:08X} "
+              f"{'reflected' if t.reflect else 'msb-first'} {t.endian}{fam}")
+    if res.routine_sites:
+        print("  referencing code site(s):")
+        for c in res.routine_sites[:8]:
+            print(f"    @0x{c.offset:06X}  {c.form} r{c.reg} = 0x{c.value:08X}")
+    if res.vectored_at:
+        print("  routine pointer stored in a table at: "
+              + ", ".join(f"0x{s:06X}" for s in res.vectored_at[:8]))
+    print(f"\nAlgorithm:    {res.algo_family or 'unknown CRC-32'}")
+    print(f"Role:         {'programming-time (flash driver)' if res.programming_time else 'undetermined'}")
+    print("\n" + res.note)
+    if not has_capstone():
+        print("\n(install Capstone for --disasm:  pip install lambotool[analyze])")
+    return 0
+
+
 def cmd_exportxdf(args) -> int:
     from .calib.mapdef import MapSet
     ms = MapSet.load_json(args.defs)
@@ -368,6 +421,14 @@ def main() -> int:
                    help="search the image for a stored word matching each checksum")
     s.add_argument("--algo", help="restrict to one algorithm (default: all)")
 
+    s = sub.add_parser("analyze", help="Locate the CRC facility in the code bank "
+                                       "(optional Capstone disassembly)")
+    s.add_argument("image")
+    s.add_argument("--disasm", metavar="HEXADDR",
+                   help="disassemble at this hex file offset (needs Capstone)")
+    s.add_argument("--count", type=int, default=32,
+                   help="instructions to disassemble (default 32)")
+
     args = p.parse_args()
     if not args.command:
         p.print_help()
@@ -382,6 +443,7 @@ def main() -> int:
         "diff": cmd_diff,
         "export-xdf": cmd_exportxdf,
         "checksum": cmd_checksum,
+        "analyze": cmd_analyze,
     }[args.command](args)
 
 

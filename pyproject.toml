@@ -17,6 +17,7 @@ lambotool-gui = "lambotool.gui:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "ruff"]
+analyze = ["capstone>=5"]   # optional Book-E disassembly for `lambotool analyze --disasm`
 
 [tool.setuptools.packages.find]
 where = ["."]

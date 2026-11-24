@@ -176,12 +176,36 @@ lambotool checksum 470909049AG__1501.sgo --scan
 (a general table-driven CRC parameterised by polynomial / init / reflection /
 final-xor, with `crc32_bosch` = the MPEG-2 convention on poly `0x04C11DB7` and
 `crc32_zlib` = the reflected convention), additive/xor sums, and a
-`ChecksumSpec` compute/verify/apply framework. **Honest status:** no common
-algorithm over the obvious code/cal regions is stored as a plain word in the
-image, so the exact on-ECU checksum algorithm and storage slot are not yet
-confirmed — pinning them needs the checksum routine disassembled (the Book-E
-analyzer slice). `checksum --scan` is the locator used for that search; it does
-not fabricate a "verified" result.
+`ChecksumSpec` compute/verify/apply framework. `checksum --scan` is an honest
+locator — it searches the image for a stored word matching each algorithm and
+does not fabricate a "verified" result.
+
+### Code-bank analyzer
+
+`lambotool/calib/analyzer.py` is a light Book-E (classic PowerPC, big-endian)
+static analyzer. It detects embedded CRC-32 lookup tables (reporting polynomial,
+reflection and byte order straight from data), decodes the PowerPC
+address-building idiom (`lis`/`addis` + `ori`/`addi`) to find the code sites that
+reference an address, and locates pointer/`bl` references to a routine. An
+optional Capstone backend (`pip install lambotool[analyze]`, BSD) adds
+human-readable disassembly; the core is pure-stdlib.
+
+```
+# Locate the CRC facility; optionally disassemble a routine (needs Capstone)
+lambotool analyze 470909049AG__1501.sgo
+lambotool analyze 470909049AG__1501.sgo --disasm 0x1139C8 --count 24
+```
+
+Run across builds, the analyzer pins the engine ECU's checksum down to data: a
+**reflected CRC-32 table (poly `0x04C11DB7`)** sits in the code bank, and the
+init (`li -1`) and finish (`not`) stubs around its update loop make the primitive
+**standard zlib CRC-32** (`crc32_zlib`). That routine is an entry in a
+**flash-driver routine table**, i.e. the CRC is a *programming-time* facility —
+used to verify the blocks being written during flashing, **not** a boot-time
+checksum stored over a fixed region. This is exactly why `checksum --scan` finds
+no stored CRC word over any fixed code/cal region: there isn't one to find. (It
+also shows the ECU maps flash at `0x0` — internal code pointers equal file
+offsets — so the `VIRT_BASE = 0x400000` guess in `image.py` does not hold here.)
 
 ## Firmware / data policy
 
@@ -212,8 +236,9 @@ will use Capstone (BSD) as an optional extra — the core stays pure-stdlib.
 - **Phase 2 (in progress)** — calibration RE. Done: differential map discovery,
   map-definition model + TunerPro XDF export, boot-header / copy-table reader,
   CRC-32 + sum primitives and a checksum compute/verify/apply framework with a
-  stored-checksum locator. Next: confirm the on-ECU checksum algorithm/slot (via
-  the analyzer), Funktionsrahmen-based labelling, a Book-E pointer analyzer
-  (optional Capstone), and a GUI map editor.
+  stored-checksum locator, and a Book-E code-bank analyzer (CRC-table / xref /
+  pointer-table detection, optional Capstone disassembly) — which pins the ECU's
+  CRC as a programming-time zlib CRC-32 (not a stored in-image checksum). Next:
+  Funktionsrahmen-based map labelling and a GUI map editor.
 - **Phase 3 (not started)** — on-car read/flash + SecurityAccess key recovery
   (bench only; this is a running engine — brick risk).

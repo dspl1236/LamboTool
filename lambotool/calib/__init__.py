@@ -11,6 +11,9 @@ definitions (canonical JSON + TunerPro XDF).
 
 from __future__ import annotations
 
+from .analyzer import (ChecksumAnalysis, ConstLoad, CrcTable, analyze_checksum,
+                       call_sites, const_loads, disassemble, find_crc_tables,
+                       has_capstone, stored_pointers, xrefs_to)
 from .bootheader import BootHeader, CopySegment, parse_boot_header
 from .checksum import (ALGOS, ChecksumRegion, ChecksumSpec, ScanHit,
                        crc32, crc32_bosch, crc32_zlib, scan_stored,
@@ -29,4 +32,7 @@ __all__ = [
     "crc32", "crc32_bosch", "crc32_zlib",
     "sum8", "sum16_be", "sum32_be", "xor32_be", "ALGOS",
     "ChecksumRegion", "ChecksumSpec", "ScanHit", "scan_stored",
+    "CrcTable", "ConstLoad", "ChecksumAnalysis", "find_crc_tables",
+    "const_loads", "xrefs_to", "stored_pointers", "call_sites",
+    "disassemble", "has_capstone", "analyze_checksum",
 ]
