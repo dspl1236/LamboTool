@@ -50,6 +50,14 @@ def test_parse_ihex_detects_bad_checksum():
     assert img.total_bytes == 1
 
 
+def test_ihex_short_extended_address_record_is_not_fatal():
+    # a checksum-valid type-04 record with too few data bytes must be counted
+    # as bad, not crash the whole parse
+    img = parse_ihex(":0000000400FC\n" + _ihex_line(1, 0, 0x00, b"\x7A"))
+    assert img.bad_lines == 1
+    assert img.total_bytes == 1              # the following good record still parsed
+
+
 # ── TriCore address map ───────────────────────────────────────────────────────
 
 def test_classify_address():

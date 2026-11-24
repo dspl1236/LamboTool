@@ -90,8 +90,14 @@ def parse_ihex(path_or_text) -> IHexImage:
         if rtype == 0x00:
             records.append((base + offset, data))
         elif rtype == 0x04:
+            if len(data) < 2:                  # malformed: count too small
+                img.bad_lines += 1
+                continue
             base = (data[0] << 24) | (data[1] << 16)
         elif rtype == 0x02:
+            if len(data) < 2:
+                img.bad_lines += 1
+                continue
             base = ((data[0] << 8) | data[1]) << 4
         elif rtype == 0x05:
             img.start_address = int.from_bytes(data, "big")
