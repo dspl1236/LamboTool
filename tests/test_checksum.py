@@ -138,3 +138,15 @@ def test_scan_stored_empty_when_nothing_matches():
     region = ChecksumRegion("r", CODE_BASE, CODE_BASE + 0x400)
     # no checksum word planted anywhere -> no hits
     assert scan_stored(bytes(buf), [region]) == []
+
+
+def test_scan_stored_finds_last_word():
+    # a checksum stored in the image's final 4 bytes (offset len-4) must be found
+    buf = bytearray(64)
+    for i in range(60):
+        buf[i] = i
+    region = ChecksumRegion("r", 0, 60)
+    val = crc32_bosch(bytes(buf[0:60]))
+    struct.pack_into(">I", buf, 60, val)       # at len-4, the last valid word
+    hits = scan_stored(bytes(buf), [region])
+    assert any(h.stored_at == 60 and h.algo == "crc32_bosch" for h in hits)

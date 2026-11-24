@@ -219,7 +219,7 @@ def scan_stored(data: bytes, regions: Sequence[ChecksumRegion],
     # index every 32-bit word in the image (2-byte stride catches odd alignment)
     be: Dict[int, int] = {}
     le: Dict[int, int] = {}
-    for off in range(0, max(0, len(data) - 4), 2):
+    for off in range(0, max(0, len(data) - 3), 2):   # -3 so the last 4-byte word (at len-4) is indexed
         be.setdefault(struct.unpack_from(">I", data, off)[0], off)
         le.setdefault(struct.unpack_from("<I", data, off)[0], off)
     hits: List[ScanHit] = []
