@@ -12,6 +12,7 @@ Usage::
     lambotool export-xdf <maps.json> [--out <out.xdf>] [--image <image>]
     lambotool checksum   <image> [--scan] [--algo <name>]
     lambotool analyze    <image> [--disasm <addr>] [--count <n>]
+    lambotool platform   <file.sgo> [<file.sgo> ...]
 
 All commands are offline and read-only. Firmware paths are passed as arguments;
 nothing is written except the image / catalog files you name.
@@ -345,6 +346,35 @@ def cmd_analyze(args) -> int:
     return 0
 
 
+def cmd_platform(args) -> int:
+    from .fingerprint import fingerprint
+    rc = 0
+    multi = len(args.files) > 1
+    for i, fpath in enumerate(args.files):
+        if multi and i:
+            print()
+        try:
+            m = fingerprint(fpath)
+        except Exception as e:
+            print(f"{Path(fpath).name}: ERROR: {e}", file=sys.stderr)
+            rc = 1
+            continue
+        if multi and not args.verbose:
+            print(f"{Path(fpath).name:28s} {m.confidence:6s} {m.name}")
+            continue
+        print(f"File:         {Path(fpath).name}")
+        print(f"Platform:     {m.name}")
+        print(f"MCU:          {m.mcu}")
+        print(f"Confidence:   {m.confidence}")
+        if m.evidence:
+            print("Evidence:")
+            for e in m.evidence:
+                print(f"  - {e}")
+        if m.notes:
+            print(f"Notes:        {m.notes}")
+    return rc
+
+
 def cmd_exportxdf(args) -> int:
     from .calib.mapdef import MapSet
     ms = MapSet.load_json(args.defs)
@@ -429,6 +459,12 @@ def main() -> int:
     s.add_argument("--count", type=int, default=32,
                    help="instructions to disassemble (default 32)")
 
+    s = sub.add_parser("platform", help="Fingerprint the ECU platform "
+                                        "(Marelli/Campi, Bosch MED9, TriCore)")
+    s.add_argument("files", nargs="+", metavar="file.sgo")
+    s.add_argument("--verbose", "-v", action="store_true",
+                   help="full evidence per file even when classifying several")
+
     args = p.parse_args()
     if not args.command:
         p.print_help()
@@ -444,6 +480,7 @@ def main() -> int:
         "export-xdf": cmd_exportxdf,
         "checksum": cmd_checksum,
         "analyze": cmd_analyze,
+        "platform": cmd_platform,
     }[args.command](args)
 
 
