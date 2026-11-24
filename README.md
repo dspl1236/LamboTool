@@ -1,6 +1,7 @@
 # LamboTool
 
 [![CI](https://github.com/dspl1236/LamboTool/actions/workflows/ci.yml/badge.svg)](https://github.com/dspl1236/LamboTool/actions/workflows/ci.yml)
+[![Forgejo CI](https://git.hausofdub.com/dspl1236/LamboTool/actions/workflows/ci.yml/badge.svg?branch=main)](https://git.hausofdub.com/dspl1236/LamboTool/actions?workflow=ci.yml)
 
 A read + catalog toolkit for **Lamborghini ECU flashdaten**.
 
