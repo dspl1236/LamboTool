@@ -167,6 +167,24 @@ so the payload is **not** plaintext flash. The reader reports the method and can
 write the raw (still-encrypted) blocks with `--extract`, without pretending to
 produce a clean image — decoding the Bosch method is out of scope here.
 
+## TriCore / AURIX images
+
+`lambotool tricore <file.hex|.bin>` loads an Infineon TriCore / AURIX dump
+(Intel HEX, or a raw `.bin` placed at a base address), classifies it against the
+TriCore memory map and sizes the device from its PFLASH span. These are the Bosch
+MED17 / MG1 ECUs behind the Huracán, Urus and the cross-brand MG1 fleet.
+
+```
+lambotool tricore EE5E40_C10CI11.hex
+lambotool tricore dump.bin --base 0x80000000 --disasm 0x80001000 --isa 162
+```
+
+The PFLASH span sizes the part: ~2 MiB = TC179x (MED17.1, Huracán), ~8 MiB =
+TC29x/TC3xx (MG1 — Urus + cross-brand). With Capstone (≥ 5.0, the `analyze`
+extra) `--disasm <addr>` disassembles TriCore code — `--isa 162` for AURIX/MG1
+(the default), `131` for TC1797/MED17.1. Read-only inspection only; it does not
+touch the signed / HSM-protected flashing path.
+
 ## Calibration (Phase 2, in progress)
 
 Phase 2 reverse-engineers the engine **calibration** bank, offline. The engine
