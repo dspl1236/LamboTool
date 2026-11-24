@@ -22,6 +22,9 @@ concurrency:
 jobs:
   lint:
     name: ruff
+    # This file lives in .github/workflows; Forgejo also reads that directory,
+    # so guard it to GitHub to avoid double-running — Forgejo uses .forgejo/workflows/ci.yml.
+    if: ${{ contains(github.server_url, 'github.com') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +37,7 @@ jobs:
 
   test:
     name: py${{ matrix.python-version }}${{ matrix.extras == 'dev,analyze' && ' +capstone' || '' }}
+    if: ${{ contains(github.server_url, 'github.com') }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
