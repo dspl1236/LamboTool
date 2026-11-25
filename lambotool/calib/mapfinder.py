@@ -26,7 +26,13 @@ from typing import List, Optional, Tuple
 
 from .image import EngineImage
 from .mapdef import DTYPES, Axis, MapDef, MapSet, dtype_fmt, dtype_size
-from .scaling import ScaleGuess, guess_axis
+from .scaling import (
+    DATA_APPLY_THRESHOLD,
+    QUANTITIES,
+    ScaleGuess,
+    guess_axis,
+    guess_data,
+)
 
 AXIS_DTYPES = ("u16", "s16", "u8")
 DEFAULT_MIN_AXIS = 6
@@ -236,6 +242,27 @@ def rank_and_dedupe(maps: List[MapDef], data: bytes) -> List[MapDef]:
     return kept
 
 
+def _apply_data_unit(m: MapDef, data: bytes) -> None:
+    """Guess and (above the data threshold) apply a unit/scaling to a table's
+    DATA, from its confidently-identified axes plus the data's value range."""
+    axis_q = {ax.name for ax in (m.x_axis, m.y_axis)
+              if ax is not None and ax.name in QUANTITIES}
+    if not axis_q:
+        return
+    flat = [v for row in _raw_grid(m, data) for v in row]
+    if not flat:
+        return
+    dg = guess_data(axis_q, min(flat), max(flat), m.kind == "map")
+    if dg is None:
+        return
+    applied = dg.confidence >= DATA_APPLY_THRESHOLD
+    tag = "" if applied else " (hint)"
+    m.note = (f"{m.note} | data~{dg.quantity} [{dg.unit}] "
+              f"c={dg.confidence:.2f}{tag}").lstrip(" |")
+    if applied:
+        m.unit, m.factor, m.offset = dg.unit, dg.factor, dg.offset
+
+
 def find_maps(image: EngineImage, *, data_dtype: str = "u16",
               min_axis: int = DEFAULT_MIN_AXIS,
               max_axis: int = DEFAULT_MAX_AXIS,
@@ -250,6 +277,9 @@ def find_maps(image: EngineImage, *, data_dtype: str = "u16",
     axes = find_axes(image.data, start, end, min_len=min_axis, max_len=max_axis,
                      scale=scale)
     found = find_tables(image.data, axes, end, data_dtype=data_dtype)
+    if scale:
+        for m in found:
+            _apply_data_unit(m, image.data)
     maps = rank_and_dedupe(found, image.data)
     n2d = sum(1 for m in maps if m.kind == "curve")
     n3d = sum(1 for m in maps if m.kind == "map")

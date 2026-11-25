@@ -675,14 +675,16 @@ def cmd_findmaps(args) -> int:
                 ax = f"  x@0x{m.x_axis.address:06X}[{m.cols}]"
             else:
                 ax = ""
+            du = f" [{m.unit}]" if m.unit else ""
             print(f"  s={m.score:.2f}  @0x{m.address:06X} {m.kind:5s} {m.dtype} "
-                  f"{m.rows}x{m.cols}{ax}  {m.name}")
+                  f"{m.rows}x{m.cols}{du}{ax}  {m.name}")
     if args.json:
         ms.save_json(args.json)
         print(f"\nwrote {args.json}  ({len(ms.maps)} maps)")
     print("\nNote: structural heuristic — candidates to curate. Axis units/scaling "
-          "are GUESSED from value ranges ('?' = low-confidence, reported but not "
-          "applied); map/cell data is left unscaled.")
+          "are GUESSED from value ranges ('?' = low-confidence); map DATA units are "
+          "guessed from the axis pair + data range (low confidence — see each map's "
+          "note in the JSON). All are suggestions, not confirmed.")
     return 0
 
 

@@ -12,8 +12,14 @@ import struct
 import pytest
 
 from lambotool.calib.image import CAL_BASE, DEVICE_SIZE, EngineImage
-from lambotool.calib.mapdef import MapDef
-from lambotool.calib.mapfinder import find_axes, find_maps, rank_and_dedupe, score_map
+from lambotool.calib.mapdef import Axis, MapDef
+from lambotool.calib.mapfinder import (
+    _apply_data_unit,
+    find_axes,
+    find_maps,
+    rank_and_dedupe,
+    score_map,
+)
 
 
 def _u16(buf: bytearray, off: int, values) -> None:
@@ -125,3 +131,22 @@ def test_find_maps_scored_and_sorted():
     assert ms.maps and all(isinstance(m.score, float) for m in ms.maps)
     scores = [m.score for m in ms.maps]
     assert scores == sorted(scores, reverse=True)
+
+
+def test_apply_data_unit_from_axis_pair():
+    buf = bytearray(0x20)
+    for i in range(16):
+        struct.pack_into(">H", buf, i * 2, 900 + (i % 8) * 10)   # lambda-range data
+    m = MapDef("m", 0x00, kind="map", dtype="u16", rows=4, cols=4,
+               x_axis=Axis(name="rpm", address=0x200, count=4),
+               y_axis=Axis(name="percent", address=0x210, count=4))
+    _apply_data_unit(m, bytes(buf))
+    assert m.unit == "λ" and m.factor == 0.001 and "data~lambda" in m.note
+
+
+def test_apply_data_unit_needs_known_axis():
+    m = MapDef("m", 0x00, kind="map", dtype="u16", rows=4, cols=4,
+               x_axis=Axis(name="x", address=0x200, count=4),
+               y_axis=Axis(name="y", address=0x210, count=4))
+    _apply_data_unit(m, bytes(0x20))
+    assert m.unit == "" and m.factor == 1.0        # no known axis quantity -> untouched
