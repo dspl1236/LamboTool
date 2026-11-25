@@ -14,7 +14,7 @@ Usage::
     lambotool analyze    <image> [--disasm <addr>] [--count <n>]
     lambotool platform   <file.sgo> [<file.sgo> ...]
     lambotool a2l        <file.a2l> [--json <maps.json>] [--xdf <out.xdf>]
-    lambotool odx        <file.odx> [--extract <dir>]
+    lambotool odx        <file.odx> [--extract <dir>] [--match <dump>] [--recover <dir>]
     lambotool tricore    <file.hex|.bin> [--base <hex>] [--disasm <addr>]
     lambotool med9       <file.sgo> [--decode] [-d <dir>] [--image <out.bin>] [--mask <m>]
     lambotool flash      <status|plan|sim> [<image>] [--address <a>] [--chunk <n>]
@@ -458,6 +458,33 @@ def cmd_odx(args) -> int:
         print(f"\nextracted {len(written)} raw block(s) to {args.extract}")
         for w in written:
             print(f"  {w}")
+
+    if args.match:
+        from .odxmatch import load_dump, match_blocks, recover_block
+        try:
+            segments = load_dump(args.match, int(args.base, 0))
+        except Exception as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
+        matches = match_blocks(of, segments, step=int(args.step, 0))
+        print(f"\nDump match ({Path(args.match).name}) — plaintext CRC-32, no "
+              "decryption, no key:")
+        recdir = Path(args.recover) if args.recover else None
+        if recdir:
+            recdir.mkdir(parents=True, exist_ok=True)
+        hits = 0
+        for m in matches:
+            crc = f"{m.crc:08X}" if m.crc is not None else "-"
+            print(f"  {m.name:18s} {m.size:#9x}  CRC {crc}  -> {m.status}")
+            if m.found:
+                hits += 1
+                if recdir:
+                    data = recover_block(segments, m.addresses[0], m.size)
+                    if data is not None:
+                        tgt = recdir / f"{m.name}_{m.addresses[0]:08X}.bin"
+                        tgt.write_bytes(data)
+                        print(f"       recovered plaintext -> {tgt}")
+        print(f"  {hits}/{len(matches)} block(s) located in the dump.")
     return 0
 
 
@@ -808,10 +835,19 @@ def main() -> int:
     s.add_argument("--limit", type=int, default=15, help="sample maps to print")
 
     s = sub.add_parser("odx", help="Read an ODX-F flash container (structure + "
-                                   "security; raw block extract)")
+                                   "security; raw extract; dump match)")
     s.add_argument("file")
     s.add_argument("--extract", metavar="DIR",
                    help="write each datablock's raw payload to DIR (may be encrypted)")
+    s.add_argument("--match", metavar="DUMP",
+                   help="locate each block's plaintext in a flash DUMP (.hex/.bin) "
+                        "via the plaintext CRC — no key, no decryption")
+    s.add_argument("--base", default="0x0",
+                   help="base address for a raw .bin dump (default 0x0)")
+    s.add_argument("--step", default="0x4000",
+                   help="dump scan stride for --match (default 0x4000)")
+    s.add_argument("--recover", metavar="DIR",
+                   help="with --match: write the recovered plaintext of matched blocks to DIR")
 
     s = sub.add_parser("tricore", help="Load a TriCore/AURIX dump (.hex/.bin); "
                                        "map it; optional disassembly")
