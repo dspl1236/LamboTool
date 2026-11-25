@@ -16,7 +16,7 @@ Usage::
     lambotool a2l        <file.a2l> [--json <maps.json>] [--xdf <out.xdf>]
     lambotool odx        <file.odx> [--extract <dir>]
     lambotool tricore    <file.hex|.bin> [--base <hex>] [--disasm <addr>]
-    lambotool med9       <file.sgo>
+    lambotool med9       <file.sgo> [--decode] [-d <dir>] [--image <out.bin>] [--mask <m>]
     lambotool label      <maps.json> [--suggest] [--apply <labels.json>] [--list]
 
 All commands are offline and read-only. Firmware paths are passed as arguments;
@@ -513,7 +513,13 @@ def cmd_tricore(args) -> int:
 
 
 def cmd_med9(args) -> int:
-    from .bcb import parse_bcb
+    from .bcb import (
+        SGO_BLOCK_FORMAT_BCB,
+        assemble_med9_image,
+        decompress_sgo,
+        mask_text,
+        parse_bcb,
+    )
     from .sgo import SGO
 
     def _g(b, k):
@@ -525,32 +531,81 @@ def cmd_med9(args) -> int:
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
+
+    forced_mask = None
+    if args.mask:
+        forced_mask = (bytes.fromhex(args.mask[4:]) if args.mask.startswith("hex:")
+                       else args.mask.encode("latin-1"))
+    do_decode = args.decode or bool(args.outdir) or bool(args.image) or bool(args.mask)
+
     print(f"File:         {Path(args.file).name}")
     print(f"IDENT:        {getattr(s, 'name', '-')}  v{getattr(s, 'version', '-')}")
     print(f"Blocks:       {len(s.blocks)}")
-    any_bcb = False
-    for i, b in enumerate(s.blocks):
-        fmt = _g(b, "format")
-        if fmt != 0x11:
-            print(f"  [{i}] fmt=0x{fmt:02X}  (not a BCB/MED9 block)")
+
+    if not do_decode:
+        any_bcb = False
+        for i, b in enumerate(s.blocks):
+            fmt = _g(b, "format")
+            if fmt != 0x11:
+                print(f"  [{i}] fmt=0x{fmt:02X}  (not a BCB/MED9 block)")
+                continue
+            data = _g(b, "data") or b""
+            decomp = _g(b, "decomp_be") or 0
+            blk = parse_bcb(data)
+            any_bcb = True
+            print(f"  [{i}] BCB  src={blk.source or '-'}")
+            print(f"       format:   {blk.format or '-'}")
+            print(f"       region:   0x{blk.start_address:06X}..0x{blk.end_address:06X} "
+                  f"({_fmt_size(blk.region_size)})")
+            print(f"       checksum: {blk.checksum or '-'}")
+            print(f"       payload:  {_fmt_size(len(blk.payload))} stored"
+                  f"{' (compressed)' if blk.is_compressed else ''}"
+                  f"  -> {_fmt_size(decomp or blk.region_size)} flash")
+        if any_bcb:
+            print("\nNote: run `med9 --decode` to decompress the BCB Type1 payload to "
+                  "plaintext flash (add -d DIR to write each block, --image OUT.bin "
+                  "for a device image).")
+        return 0
+
+    outcomes = decompress_sgo(s, mask=forced_mask)
+    outdir = Path(args.outdir) if args.outdir else None
+    if outdir is not None:
+        outdir.mkdir(parents=True, exist_ok=True)
+    stem = Path(args.file).stem
+    failed = 0
+    for o in outcomes:
+        if o.format != SGO_BLOCK_FORMAT_BCB:
+            print(f"  [{o.index}] fmt=0x{o.format:02X}  (not a BCB/MED9 block)")
             continue
-        data = _g(b, "data") or b""
-        decomp = _g(b, "decomp_be") or 0
-        blk = parse_bcb(data)
-        any_bcb = True
-        print(f"  [{i}] BCB  src={blk.source or '-'}")
-        print(f"       format:   {blk.format or '-'}")
-        print(f"       region:   0x{blk.start_address:06X}..0x{blk.end_address:06X} "
-              f"({_fmt_size(blk.region_size)})")
-        print(f"       checksum: {blk.checksum or '-'}")
-        print(f"       payload:  {_fmt_size(len(blk.payload))} stored"
-              f"{' (compressed)' if blk.is_compressed else ''}"
-              f"  -> {_fmt_size(decomp or blk.region_size)} flash")
-    if any_bcb:
-        print("\nNote: the BCB payload is compressed (BCB Type1, Bosch) — the "
-              "container/addresses/checksum are read, but decompressing to "
-              "plaintext flash is a separate step, not implemented here.")
-    return 0
+        if not o.ok:
+            failed += 1
+            print(f"  [{o.index}] FAILED: {o.error}")
+            continue
+        blk, r = o.block, o.result
+        line = (f"  [{o.index}] 0x{blk.start_address:06X}..0x{blk.end_address:06X}  "
+                f"{_fmt_size(len(r.data))}  checksum {r.checksum:06X} OK  "
+                f"mask {mask_text(r.mask)}")
+        if o.descriptor_note:
+            line += f"  [{o.descriptor_note}]"
+        if outdir is not None:
+            tag = f"{blk.start_address:06X}" if blk.region_size else f"b{o.index}"
+            target = outdir / f"{stem}_b{o.index}_{tag}.bin"
+            target.write_bytes(r.data)
+            line += f"\n       -> {target}"
+        print(line)
+
+    if args.image:
+        try:
+            image, size = assemble_med9_image(outcomes)
+        except Exception as e:
+            print(f"ERROR assembling image: {e}", file=sys.stderr)
+            return 1
+        Path(args.image).write_bytes(image)
+        print(f"\nAssembled device image: {args.image}  "
+              f"({_fmt_size(size)}, 0x{size:06X})")
+        print("  open with:  lambotool maps|diff|analyze <image>, or the GUI "
+              "Calibration tab (with a map-def JSON).")
+    return 1 if failed else 0
 
 
 def cmd_label(args) -> int:
@@ -718,9 +773,20 @@ def main() -> int:
     s.add_argument("--count", type=int, default=32,
                    help="instructions to disassemble (default 32)")
 
-    s = sub.add_parser("med9", help="Read MED9 BCB Type1 blocks from an SGO "
-                                    "(fmt 0x11: source/addresses/checksum)")
+    s = sub.add_parser("med9", help="Read/decode MED9 BCB Type1 blocks from an SGO "
+                                    "(fmt 0x11); --decode decompresses to flash")
     s.add_argument("file")
+    s.add_argument("--decode", action="store_true",
+                   help="decompress the BCB Type1 payload to plaintext flash "
+                        "(verifies the BCB + SGO checksums)")
+    s.add_argument("-d", "--outdir",
+                   help="write each decoded block as a .bin here (implies --decode)")
+    s.add_argument("--image",
+                   help="assemble decoded blocks into a device .bin at their flash "
+                        "addresses (implies --decode)")
+    s.add_argument("--mask",
+                   help="force the XOR mask: ASCII text or hex:AABB.. "
+                        "(default: auto — known masks, then derive)")
 
     s = sub.add_parser("label", help="Suggest / apply Funktionsrahmen labels on "
                                      "discovered maps")

@@ -19,20 +19,44 @@ by a compressed binary payload.
     47FFFF
     <compressed binary payload>
 
-This module recovers that structure — the source file, stored checksum, Bosch
-format string, and the real flash region (START..END) — and exposes the
-compressed payload. The payload is **compressed** (the region is larger than the
-stored payload; the size change proves compression, not encryption), so the
-bytes here are not yet plaintext flash: **BCB Type1 decompression is a separate,
-unimplemented step** (a proprietary Bosch scheme). This reader is honest about
-that — it gives the verifiable container layer, not a fabricated image.
+This module reads that container structure — the source file, stored checksum,
+Bosch format string, and the real flash region (START..END) — and exposes the
+compressed payload. :func:`decompress` then turns that payload into plain flash
+bytes via :mod:`lambotool.bcb_type1` (run-length coding under a short repeating
+XOR mask; checksum-verified — no key material, no signature, the region being
+larger than the stored payload proves compression not encryption).
+:func:`decompress_sgo` decodes every BCB block of a parsed SGO (rescuing small
+blocks with the masks that decoded their neighbours and cross-checking the SGO
+descriptor CRC), and :func:`assemble_med9_image` places the decoded blocks at
+their flash addresses so the result can be fed to the ``maps`` / ``diff`` /
+``analyze`` tooling or the GUI calibration editor.
+
+Decode and analysis only: nothing here re-encodes, re-signs, or bypasses a
+signature check.
 """
 
 from __future__ import annotations
 
 import re
+import zlib
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Dict, List, Optional, Tuple
+
+from .bcb_type1 import (
+    KNOWN_MASKS,
+    BcbError,
+    BcbResult,
+    decode_payload,
+    mask_text,
+)
+
+SGO_BLOCK_FORMAT_BCB = 0x11
+
+__all__ = [
+    "BcbBlock", "BcbError", "BcbOutcome", "BcbResult", "KNOWN_MASKS",
+    "assemble_med9_image", "decompress", "decompress_sgo", "mask_text",
+    "parse_bcb", "xorff",
+]
 
 _SECTION_RE = re.compile(r"^\[([A-Z_]+)\]$")
 _CTRL_OK = frozenset((0x09, 0x0A, 0x0D))     # tab, LF, CR are allowed in the header
@@ -115,3 +139,147 @@ def parse_bcb(block_data: bytes, decoded: bool = False) -> BcbBlock:
         sections=sections,
     )
     return blk
+
+
+def decompress(blk: BcbBlock, *, mask: Optional[bytes] = None,
+               extra_masks: Tuple[bytes, ...] = ()) -> BcbResult:
+    """Decompress a parsed BCB block (from :func:`parse_bcb`) to plain flash bytes.
+
+    The container's ``[CHECKSUM]`` and region span (``END - START + 1``) are used
+    both to pick the right XOR mask and to verify the decode; a result is
+    returned only if the token stream parses and every check agrees. Raises
+    :class:`BcbError` otherwise (including for a block that is not BCB Type1).
+    """
+    if not blk.is_bcb:
+        raise BcbError(f"not a BCB Type1 block (format {blk.format!r})")
+    checksum: Optional[int] = None
+    if blk.checksum:
+        try:
+            checksum = int(blk.checksum, 16)
+        except ValueError:
+            checksum = None
+    span = blk.region_size or None
+    return decode_payload(blk.payload, checksum=checksum, span=span,
+                          mask=mask, extra_masks=extra_masks)
+
+
+@dataclass
+class BcbOutcome:
+    """Per-block result of :func:`decompress_sgo` (exactly one of result/error set
+    for a BCB block; a non-BCB block has both None)."""
+
+    index: int
+    format: int
+    block: Optional[BcbBlock] = None
+    result: Optional[BcbResult] = None
+    error: Optional[str] = None
+    descriptor_note: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.result is not None
+
+
+def _blk_get(b, key):
+    """Field access that works whether an SGO block is a dict or an object."""
+    return b[key] if isinstance(b, dict) else getattr(b, key, None)
+
+
+def _check_descriptor(result: BcbResult, start_address: int,
+                      check: Tuple[int, int], cksum_hex: str) -> str:
+    """Cross-check a decoded block against its SGO descriptor checksum.
+
+    On most files the descriptor's 2-byte checksum is the low 16 bits of the
+    standard CRC-32 (zlib) of the decoded bytes — an independent confirmation,
+    since it lives outside the BCB container. Some older files store the low 16
+    bits of the BCB byte sum there instead, and some leave it 0000. Returns a
+    short note; raises :class:`BcbError` only when the descriptor covers this
+    block and matches none of those.
+    """
+    check_start, check_end = check
+    try:
+        check_value = int(cksum_hex, 16)
+    except (ValueError, TypeError):
+        return "SGO check unreadable"
+    # 3-byte descriptor addresses drop the top byte of a TriCore 0x80xxxxxx address
+    if (start_address & 0xFFFFFF != check_start
+            or check_end - check_start + 1 != len(result.data)):
+        return "SGO CRC not tested (descriptor range differs from block range)"
+    crc = zlib.crc32(result.data) & 0xFFFF
+    if crc == check_value:
+        return f"SGO CRC {crc:04X} OK"
+    if result.checksum & 0xFFFF == check_value:
+        return f"SGO check {check_value:04X} OK (byte sum, not a CRC)"
+    if check_value == 0:
+        return "SGO check not set (0000)"
+    raise BcbError(f"SGO descriptor check {check_value:04X} matches neither the "
+                   f"CRC-32 low word {crc:04X} nor the byte sum "
+                   f"{result.checksum & 0xFFFF:04X} of the decoded bytes")
+
+
+def decompress_sgo(sgo, *, mask: Optional[bytes] = None) -> List[BcbOutcome]:
+    """Decompress every BCB (``format 0x11``) block of a parsed SGO.
+
+    ``sgo`` is a parsed :class:`lambotool.sgo.SGO`; each descriptor exposes
+    ``format`` / ``data`` / ``check`` / ``cksum``. A block that fails on its own
+    mask is retried with the masks that decoded its neighbours (this rescues
+    blocks too small for mask derivation). The SGO descriptor CRC is
+    cross-checked where it covers the block. Returns one :class:`BcbOutcome` per
+    block, in file order.
+    """
+    blocks = list(sgo.blocks)
+    outcomes: List[BcbOutcome] = []
+    for i, b in enumerate(blocks):
+        fmt = _blk_get(b, "format")
+        if fmt != SGO_BLOCK_FORMAT_BCB:
+            outcomes.append(BcbOutcome(index=i, format=fmt))
+            continue
+        data = _blk_get(b, "data") or b""
+        try:
+            parsed = parse_bcb(data)
+        except Exception as exc:                       # pragma: no cover - defensive
+            outcomes.append(BcbOutcome(i, fmt, error=f"container parse failed: {exc}"))
+            continue
+        try:
+            outcomes.append(BcbOutcome(i, fmt, block=parsed,
+                                       result=decompress(parsed, mask=mask)))
+        except BcbError as exc:
+            outcomes.append(BcbOutcome(i, fmt, block=parsed, error=str(exc)))
+    # second pass: retry failures with the masks that decoded other blocks
+    found = tuple(dict.fromkeys(o.result.mask for o in outcomes if o.ok))
+    if mask is None and found:
+        for o in outcomes:
+            if o.format == SGO_BLOCK_FORMAT_BCB and not o.ok and o.block is not None:
+                try:
+                    o.result = decompress(o.block, extra_masks=found)
+                    o.error = None
+                except BcbError as exc:
+                    o.error = str(exc)
+    # descriptor cross-check on the blocks that decoded
+    for i, o in enumerate(outcomes):
+        if not o.ok:
+            continue
+        try:
+            o.descriptor_note = _check_descriptor(
+                o.result, o.block.start_address,
+                _blk_get(blocks[i], "check") or (0, 0),
+                _blk_get(blocks[i], "cksum") or "")
+        except BcbError as exc:
+            o.descriptor_note = f"WARNING: {exc}"
+    return outcomes
+
+
+def assemble_med9_image(outcomes: List[BcbOutcome]) -> Tuple[bytes, int]:
+    """Place decoded BCB blocks at their START addresses into a device image.
+
+    Reuses :func:`lambotool.decode.assemble_image` (0xFF fill in the gaps). Only
+    blocks that carry a header address range are placed. Returns
+    ``(image, size)``; raises :class:`BcbError` if none qualify.
+    """
+    from .decode import assemble_image
+    segments = [(o.block.start_address, o.result.data)
+                for o in outcomes
+                if o.ok and o.block is not None and o.block.region_size > 0]
+    if not segments:
+        raise BcbError("no address-bearing BCB block decoded; nothing to assemble")
+    return assemble_image(segments)
