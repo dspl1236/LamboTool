@@ -328,6 +328,21 @@ this turns the flat 298 into ~a dozen regions of related maps.
 lambotool findmaps 470909049__V121.sgo --tree --tree-gap 0x100
 ```
 
+**`--confirm-code`** confirms candidates with the Book-E **code-pointer
+analysis** — a table the code actually reaches is real, not a coincidence. It
+decodes both absolute (`lis`+`ori`) and base-relative (`offset(rB)`) accesses
+into the cal region; a confirmed map is marked `code*` and score-boosted. On a
+**full** image (code + cal) this is strong evidence. Honest finding on
+`470909049`: it confirms nothing, because the ECU loads the cal base once and
+reads every map via a base register plus a **runtime index**, so individual map
+addresses are never materialised in code — static per-map confirmation is not
+resolvable on this ECU (the tool says so). The capability still applies to ECUs
+that use absolute or simple base-relative addressing.
+
+```
+lambotool findmaps 470909049AT__1645.sgo --confirm-code
+```
+
 Candidate maps are emitted as `block` regions (address + raw length). Definitions
 have a canonical JSON form and export to **TunerPro XDF**.
 

@@ -647,6 +647,11 @@ def cmd_findmaps(args) -> int:
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
+    code_confirmed = None
+    if args.confirm_code:
+        from .calib.codeconfirm import confirm_by_code
+        code_confirmed = confirm_by_code(ms, img, tol=int(args.code_tol, 0))
+        ms.maps.sort(key=lambda m: -m.score)
     n2d = sum(1 for m in ms.maps if m.kind == "curve")
     n3d = sum(1 for m in ms.maps if m.kind == "map")
     scaled = sum(1 for a in axes if a.guess is not None and a.guess.applies)
@@ -655,6 +660,15 @@ def cmd_findmaps(args) -> int:
     print(f"Axes found:   {len(axes)}  ({scaled} with a unit/scale guess applied)")
     print(f"Tables found: {len(ms.maps)} kept  ({n2d} 2D curve, {n3d} 3D map) "
           "— deduped, ranked best-first")
+    if code_confirmed is not None:
+        cc = code_confirmed
+        print(f"Code-confirmed: {cc.confirmed} of {cc.total} map(s) referenced by "
+              f"code (absolute {cc.absolute}, base-relative {cc.based})")
+        if not cc.resolvable:
+            print("  note: the code loads the cal base once and indexes maps at "
+                  "runtime (base + index), so individual map addresses are not "
+                  "materialised in code — static per-map confirmation is not "
+                  "resolvable on this ECU.")
     if axes and not args.tree:
         print(f"\nAxis candidates ({min(args.limit, len(axes))} of {len(axes)}):")
         for a in axes[:args.limit]:
@@ -676,8 +690,9 @@ def cmd_findmaps(args) -> int:
             else:
                 ax = ""
             du = f" [{m.unit}]" if m.unit else ""
+            cr = " code*" if "code-ref" in m.note else ""
             print(f"  s={m.score:.2f}  @0x{m.address:06X} {m.kind:5s} {m.dtype} "
-                  f"{m.rows}x{m.cols}{du}{ax}  {m.name}")
+                  f"{m.rows}x{m.cols}{du}{ax}  {m.name}{cr}")
     if args.a2l:
         from .calib.a2l import import_a2l
         from .calib.crossmatch import confirm_maps
@@ -902,6 +917,11 @@ def main() -> int:
                    help="cluster the candidates into a browsable function tree")
     s.add_argument("--tree-gap", default="0x40", dest="tree_gap",
                    help="region split gap for --tree (default 0x40)")
+    s.add_argument("--confirm-code", action="store_true", dest="confirm_code",
+                   help="confirm maps with the Book-E code-pointer analysis "
+                        "(boost/mark maps the code references)")
+    s.add_argument("--code-tol", default="0", dest="code_tol",
+                   help="code-pointer match tolerance in bytes (default: exact)")
     s.add_argument("--limit", type=int, default=30, help="rows to print")
 
     s = sub.add_parser("export-xdf", help="Export a map-definition JSON to TunerPro XDF")
