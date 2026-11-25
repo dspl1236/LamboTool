@@ -655,7 +655,7 @@ def cmd_findmaps(args) -> int:
     print(f"Axes found:   {len(axes)}  ({scaled} with a unit/scale guess applied)")
     print(f"Tables found: {len(ms.maps)} kept  ({n2d} 2D curve, {n3d} 3D map) "
           "— deduped, ranked best-first")
-    if axes:
+    if axes and not args.tree:
         print(f"\nAxis candidates ({min(args.limit, len(axes))} of {len(axes)}):")
         for a in axes[:args.limit]:
             rng = f"{a.values[0]}..{a.values[-1]}" if a.values else "-"
@@ -666,7 +666,7 @@ def cmd_findmaps(args) -> int:
                 mark = "" if g.applies else " ?"
                 hint = f"  -> {g.quantity}{mark} [{g.unit or '-'}{sc}] c={g.confidence:.2f}"
             print(f"  @0x{a.address:06X}  {a.dtype}[{a.count}]  {rng}{hint}")
-    if ms.maps:
+    if ms.maps and not args.tree:
         print(f"\nTop candidate maps ({min(args.limit, len(ms.maps))} of {len(ms.maps)}):")
         for m in ms.maps[:args.limit]:
             if m.kind == "map":
@@ -697,6 +697,13 @@ def cmd_findmaps(args) -> int:
             print(f"  @0x{m.address:06X} {m.kind:6s} {geom}{unit}  {m.name}")
         if len(named) > args.limit:
             print(f"  ... (+{len(named) - args.limit} more confirmed)")
+
+    if args.tree:
+        from .calib.cluster import build_tree
+        mode, root = build_tree(ms.maps, gap=int(args.tree_gap, 0))
+        print(f"\nFunction tree ({mode}, {root.total()} maps):")
+        for line in root.render(0, limit_maps=args.limit):
+            print(line)
 
     if args.json:
         ms.save_json(args.json)
@@ -891,6 +898,10 @@ def main() -> int:
                    help="subtract this from A2L addresses when matching (e.g. 0x80000000)")
     s.add_argument("--addr-tol", default="0", dest="addr_tol",
                    help="match within this many bytes (default: exact)")
+    s.add_argument("--tree", action="store_true",
+                   help="cluster the candidates into a browsable function tree")
+    s.add_argument("--tree-gap", default="0x40", dest="tree_gap",
+                   help="region split gap for --tree (default 0x40)")
     s.add_argument("--limit", type=int, default=30, help="rows to print")
 
     s = sub.add_parser("export-xdf", help="Export a map-definition JSON to TunerPro XDF")

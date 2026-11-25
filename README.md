@@ -317,6 +317,17 @@ to their `DATA_…` names).
 lambotool findmaps dump.bin --a2l DMG1008…C10.a2l --addr-base 0x80000000 --json confirmed.json
 ```
 
+**`--tree`** clusters the candidates into a browsable **function tree**. When the
+maps are A2L-confirmed it groups by the DAMOS name namespace (the real function
+tree); otherwise it groups structurally — by **address region** (a function's
+maps are stored together; `--tree-gap` sets the split) with a **shared-axis**
+sub-level (maps referencing the same breakpoint axis). On the real Aventador cal
+this turns the flat 298 into ~a dozen regions of related maps.
+
+```
+lambotool findmaps 470909049__V121.sgo --tree --tree-gap 0x100
+```
+
 Candidate maps are emitted as `block` regions (address + raw length). Definitions
 have a canonical JSON form and export to **TunerPro XDF**.
 
