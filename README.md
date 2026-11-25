@@ -280,10 +280,19 @@ XDF and open in the GUI editor).
 lambotool findmaps 470909049__V121.sgo --json candidates.json
 ```
 
-On a real Aventador calibration this surfaces hundreds of candidates (≈ 876 axes
-→ 707 tables on one dataset). They are **structural heuristics to curate**, not
-confirmed maps (no code-pointer analysis), so expect false positives among the
-real ones — the GUI editor and `label` are for triaging them.
+Each axis is also given a heuristic **scaling / unit guess** from its value range
+and shape (RPM, °C, %, index …): a confident guess sets the axis `factor` /
+`offset` / `unit` and names the table after it (`curve_rpm_…`, `map_rpm_temperature_…`),
+while a weak guess is reported with a `?` but not applied. There is no ground
+truth without an A2L, so units are inferred, never read — and map/cell **data**
+is left unscaled (its unit can't be told apart structurally). `--no-scale`
+disables the guessing.
+
+On a real Aventador calibration this surfaces hundreds of candidates (≈ 848 axes,
+~140 with a unit applied, → ~686 tables on one dataset). They are **structural
+heuristics to curate**, not confirmed maps (no code-pointer analysis), so expect
+false positives among the real ones — the GUI editor and `label` are for triaging
+them.
 
 Candidate maps are emitted as `block` regions (address + raw length). Definitions
 have a canonical JSON form and export to **TunerPro XDF**.

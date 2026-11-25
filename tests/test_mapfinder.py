@@ -70,3 +70,26 @@ def test_recovered_map_reads_back():
 def test_rejects_bad_dtype():
     with pytest.raises(ValueError):
         find_maps(_image(), data_dtype="nope")
+
+
+def test_axis_scaling_applied_and_table_named():
+    # rpm x-axis + a signed temperature y-axis (whose sub-zero values, read as
+    # huge u16, would bridge the rpm run without the outlier cutoff) + an 8x8 grid
+    buf = bytearray(b"\xff" * DEVICE_SIZE)
+    _u16(buf, CAL_BASE + 0x3000, [0, 1000, 2000, 3000, 4000, 5000, 6000, 7000])
+    for i, v in enumerate([-40, -20, 0, 20, 40, 60, 90, 120]):
+        struct.pack_into(">h", buf, CAL_BASE + 0x3010 + i * 2, v)
+    _u16(buf, CAL_BASE + 0x3020, [5, 8] * 32)
+    img = EngineImage(data=bytes(buf), source="mem", device_size=len(buf))
+    ms, _ = find_maps(img)
+    m = next(mp for mp in ms.maps
+             if mp.kind == "map" and mp.address == CAL_BASE + 0x3020)
+    assert m.rows == 8 and m.cols == 8
+    assert m.x_axis.unit == "rpm" and m.x_axis.factor == 1.0
+    assert m.y_axis.unit == "°C"
+    assert "rpm" in m.name and "temperature" in m.name
+
+
+def test_no_scale_leaves_axes_unguessed():
+    _ms, axes = find_maps(_image(), scale=False)
+    assert axes and all(a.guess is None for a in axes)

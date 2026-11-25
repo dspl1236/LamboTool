@@ -642,22 +642,29 @@ def cmd_findmaps(args) -> int:
     from .calib.mapfinder import find_maps
     try:
         img = EngineImage.load(args.image)
-        ms, axes = find_maps(img, data_dtype=args.data_dtype,
-                             min_axis=args.min_axis, max_axis=args.max_axis)
+        ms, axes = find_maps(img, data_dtype=args.data_dtype, min_axis=args.min_axis,
+                             max_axis=args.max_axis, scale=not args.no_scale)
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
     n2d = sum(1 for m in ms.maps if m.kind == "curve")
     n3d = sum(1 for m in ms.maps if m.kind == "map")
+    scaled = sum(1 for a in axes if a.guess is not None and a.guess.applies)
     print(f"Image:        {args.image}")
     print(f"Cal bank:     0x{img.cal_base:06X}..0x{img.cal_end:06X}")
-    print(f"Axes found:   {len(axes)}")
+    print(f"Axes found:   {len(axes)}  ({scaled} with a unit/scale guess applied)")
     print(f"Tables found: {len(ms.maps)}  ({n2d} 2D curve, {n3d} 3D map)")
     if axes:
         print(f"\nAxis candidates ({min(args.limit, len(axes))} of {len(axes)}):")
         for a in axes[:args.limit]:
             rng = f"{a.values[0]}..{a.values[-1]}" if a.values else "-"
-            print(f"  @0x{a.address:06X}  {a.dtype}[{a.count}]  {rng}")
+            hint, g = "", a.guess
+            if g is not None:
+                sc = "" if (g.factor == 1 and g.offset == 0) else (
+                    f" x{g.factor:g}" + (f"{g.offset:+g}" if g.offset else ""))
+                mark = "" if g.applies else " ?"
+                hint = f"  -> {g.quantity}{mark} [{g.unit or '-'}{sc}] c={g.confidence:.2f}"
+            print(f"  @0x{a.address:06X}  {a.dtype}[{a.count}]  {rng}{hint}")
     if ms.maps:
         print(f"\nCandidate maps ({min(args.limit, len(ms.maps))} of {len(ms.maps)}):")
         for m in ms.maps[:args.limit]:
@@ -667,12 +674,13 @@ def cmd_findmaps(args) -> int:
                 ax = f"  x@0x{m.x_axis.address:06X}[{m.cols}]"
             else:
                 ax = ""
-            print(f"  @0x{m.address:06X} {m.kind:5s} {m.dtype} {m.rows}x{m.cols}{ax}")
+            print(f"  @0x{m.address:06X} {m.kind:5s} {m.dtype} {m.rows}x{m.cols}{ax}  {m.name}")
     if args.json:
         ms.save_json(args.json)
         print(f"\nwrote {args.json}  ({len(ms.maps)} maps)")
-    print("\nNote: structural heuristic — candidates to curate (verify in the GUI "
-          "editor or against a known axis), not confirmed maps.")
+    print("\nNote: structural heuristic — candidates to curate. Axis units/scaling "
+          "are GUESSED from value ranges ('?' = low-confidence, reported but not "
+          "applied); map/cell data is left unscaled.")
     return 0
 
 
@@ -850,6 +858,8 @@ def main() -> int:
                    help="minimum axis length (default 6)")
     s.add_argument("--max-axis", type=int, default=40, dest="max_axis",
                    help="maximum axis length (default 40)")
+    s.add_argument("--no-scale", action="store_true", dest="no_scale",
+                   help="do not guess axis units / scaling")
     s.add_argument("--limit", type=int, default=30, help="rows to print")
 
     s = sub.add_parser("export-xdf", help="Export a map-definition JSON to TunerPro XDF")
