@@ -386,5 +386,13 @@ Capstone (BSD) as an optional `[analyze]` extra — the core stays pure-stdlib.
   labelling, and a **GUI map editor** (open image + defs, edit values on a
   heatmap grid, write back a `.bin`). Remaining deep-decode follow-ups are
   proprietary-crypto (ODX payload decrypt, TriCore signed/HSM flash).
-- **Phase 3 (not started)** — on-car read/flash + SecurityAccess key recovery
-  (bench only; this is a running engine — brick risk).
+- **Phase 3 (scaffolding; flashing disabled)** — the UDS/KWP diagnostic + reflash
+  machinery (`lambotool/flash/`), built from public standards (ISO 14229 /
+  15765-2) and the known image layout, but **unable to touch real hardware**: ECU
+  writes aren't compiled in, no hardware transport ships, and a real write also
+  needs explicit arming. It runs as an inspectable dry-run plan or against an
+  in-process simulated ECU (`lambotool flash status|plan|sim`). SecurityAccess for
+  `470909049` is marked unknown (no fabricated keys); nothing forges or bypasses a
+  signature. On-car read/flash and real key recovery stay future work and
+  bench-only — a running engine is a brick risk. See
+  [`docs/phase3_flashing.md`](docs/phase3_flashing.md).
