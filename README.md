@@ -288,11 +288,17 @@ truth without an A2L, so units are inferred, never read — and map/cell **data*
 is left unscaled (its unit can't be told apart structurally). `--no-scale`
 disables the guessing.
 
-On a real Aventador calibration this surfaces hundreds of candidates (≈ 848 axes,
-~140 with a unit applied, → ~686 tables on one dataset). They are **structural
-heuristics to curate**, not confirmed maps (no code-pointer analysis), so expect
-false positives among the real ones — the GUI editor and `label` are for triaging
-them.
+Candidates are then **scored and de-duplicated**: each gets a quality score
+(0–1) from its data smoothness, whether its axes carry a unit, and classic
+engine-map axis pairings (RPM×load/temp); where two candidates' data byte ranges
+overlap the weaker one is dropped, and what's left is returned **best-first** (the
+`score` rides along in the defs JSON). On one real Aventador dataset this takes
+≈ 848 axes / ~686 raw tables down to **~298 kept** tables, with big smooth
+RPM-axis maps at the top (score ~0.93).
+
+They are still **structural heuristics to curate**, not confirmed maps (no
+code-pointer analysis), so expect false positives among the real ones — the GUI
+editor and `label` are for triaging them.
 
 Candidate maps are emitted as `block` regions (address + raw length). Definitions
 have a canonical JSON form and export to **TunerPro XDF**.

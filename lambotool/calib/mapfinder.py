@@ -165,24 +165,98 @@ def find_tables(data: bytes, axes: List[AxisCand], end: int, *,
     return maps
 
 
+def _raw_grid(m: MapDef, data: bytes) -> List[List[int]]:
+    """The map's raw (unscaled) cell values as a rows x cols grid, or [] if it
+    runs past the image."""
+    fmt = dtype_fmt(m.dtype, m.endian)
+    sz = dtype_size(m.dtype)
+    if m.address + m.rows * m.cols * sz > len(data):
+        return []
+    off = m.address
+    grid: List[List[int]] = []
+    for _ in range(m.rows):
+        row: List[int] = []
+        for _ in range(m.cols):
+            row.append(struct.unpack_from(fmt, data, off)[0])
+            off += sz
+        grid.append(row)
+    return grid
+
+
+def score_map(m: MapDef, data: bytes) -> float:
+    """Heuristic quality score in [0, 1]: how map-like a candidate is. Rewards a
+    smooth data surface (adjacent cells change little relative to the range),
+    axes carrying a unit guess, and classic engine-map axis pairings; penalises
+    constant or oddly-sized blocks."""
+    grid = _raw_grid(m, data)
+    flat = [v for row in grid for v in row]
+    if not flat:
+        return 0.0
+    rng = max(flat) - min(flat)
+    adj: List[int] = []
+    for row in grid:
+        adj += [abs(b - a) for a, b in zip(row, row[1:])]
+    for r in range(len(grid) - 1):
+        adj += [abs(grid[r + 1][c] - grid[r][c]) for c in range(len(grid[0]))]
+    if rng == 0 or not adj:
+        smooth = 0.0                       # constant block: not an interesting map
+    else:
+        thr = rng / 4
+        smooth = sum(1 for d in adj if d <= thr) / len(adj)
+    xu = 1 if (m.x_axis is not None and m.x_axis.unit) else 0
+    yu = 1 if (m.y_axis is not None and m.y_axis.unit) else 0
+    axis_ev = (xu + yu) / 2 if m.kind == "map" else float(xu)
+    names = {m.x_axis.name if m.x_axis else "", m.y_axis.name if m.y_axis else ""}
+    if "rpm" in names and names & {"percent", "temperature", "pressure", "load"}:
+        pair = 1.0
+    elif "rpm" in names:
+        pair = 0.5
+    else:
+        pair = 0.0
+    cells = m.rows * m.cols
+    geom = 1.0 if 4 <= cells <= 1024 else (0.5 if cells <= 4096 else 0.2)
+    return round(0.45 * smooth + 0.25 * axis_ev + 0.15 * pair + 0.15 * geom, 3)
+
+
+def rank_and_dedupe(maps: List[MapDef], data: bytes) -> List[MapDef]:
+    """Score every candidate, then keep the highest-scoring set whose data byte
+    ranges do not overlap, returned best-first. Each kept map's ``score`` is set
+    and appended to its note."""
+    scored = sorted(((score_map(m, data), m) for m in maps), key=lambda t: -t[0])
+    kept: List[MapDef] = []
+    occupied: List[Tuple[int, int]] = []
+    for s, m in scored:
+        lo, hi = m.address, m.address + m.raw_length
+        if any(not (hi <= a or b <= lo) for a, b in occupied):
+            continue                       # data overlaps a better-scored map
+        m.score = s
+        m.note = f"{m.note} | score {s:.2f}".lstrip(" |")
+        kept.append(m)
+        occupied.append((lo, hi))
+    return kept
+
+
 def find_maps(image: EngineImage, *, data_dtype: str = "u16",
               min_axis: int = DEFAULT_MIN_AXIS,
               max_axis: int = DEFAULT_MAX_AXIS,
               scale: bool = True) -> Tuple[MapSet, List[AxisCand]]:
     """Find candidate 2D/3D maps in one image's calibration bank. With ``scale``,
     each axis gets a heuristic quantity/unit/scaling guess and tables are named
-    after their axes. Returns the :class:`MapSet` and the axis candidates."""
+    after their axes. Candidates are scored, de-duplicated by data byte-range and
+    returned best-first. Returns the :class:`MapSet` and the axis candidates."""
     if data_dtype not in DTYPES:
         raise ValueError(f"unknown data dtype {data_dtype!r}")
     start, end = image.cal_base, image.cal_end
     axes = find_axes(image.data, start, end, min_len=min_axis, max_len=max_axis,
                      scale=scale)
-    maps = find_tables(image.data, axes, end, data_dtype=data_dtype)
+    found = find_tables(image.data, axes, end, data_dtype=data_dtype)
+    maps = rank_and_dedupe(found, image.data)
     n2d = sum(1 for m in maps if m.kind == "curve")
     n3d = sum(1 for m in maps if m.kind == "map")
     scaled = sum(1 for a in axes if a.guess is not None and a.guess.applies)
     ms = MapSet(image_size=image.device_size,
                 note=f"structural map finder: {len(axes)} axis candidate(s) "
-                     f"({scaled} scaled), {n2d} 2D + {n3d} 3D table(s)")
+                     f"({scaled} scaled), {len(maps)} table(s) kept of {len(found)} "
+                     f"({n2d} 2D + {n3d} 3D), ranked by quality")
     ms.maps = maps
     return ms, axes

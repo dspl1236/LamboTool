@@ -12,7 +12,8 @@ import struct
 import pytest
 
 from lambotool.calib.image import CAL_BASE, DEVICE_SIZE, EngineImage
-from lambotool.calib.mapfinder import find_axes, find_maps
+from lambotool.calib.mapdef import MapDef
+from lambotool.calib.mapfinder import find_axes, find_maps, rank_and_dedupe, score_map
 
 
 def _u16(buf: bytearray, off: int, values) -> None:
@@ -93,3 +94,34 @@ def test_axis_scaling_applied_and_table_named():
 def test_no_scale_leaves_axes_unguessed():
     _ms, axes = find_maps(_image(), scale=False)
     assert axes and all(a.guess is None for a in axes)
+
+
+def test_score_prefers_smooth_data():
+    buf = bytearray(0x80)
+    for i in range(32):
+        struct.pack_into(">H", buf, i * 2, i * 3)                       # smooth ramp
+        struct.pack_into(">H", buf, 0x40 + i * 2, 0 if i % 2 else 60000)  # high-contrast
+    smooth = MapDef("s", 0x00, kind="map", dtype="u16", rows=4, cols=8)
+    noisy = MapDef("n", 0x40, kind="map", dtype="u16", rows=4, cols=8)
+    assert score_map(smooth, bytes(buf)) > score_map(noisy, bytes(buf))
+
+
+def test_rank_and_dedupe_drops_overlap_keeps_best():
+    buf = bytearray(0x40)
+    for i in range(16):
+        struct.pack_into(">H", buf, i * 2, i)              # smooth 0..15 at 0x00
+    good = MapDef("good", 0x00, kind="map", dtype="u16", rows=4, cols=4)
+    overlap = MapDef("ov", 0x04, kind="curve", dtype="u16", rows=1, cols=4)   # inside good
+    sep = MapDef("sep", 0x20, kind="curve", dtype="u16", rows=1, cols=4)      # separate
+    kept = rank_and_dedupe([good, overlap, sep], bytes(buf))
+    names = [m.name for m in kept]
+    assert "good" in names and "sep" in names and "ov" not in names
+    assert kept == sorted(kept, key=lambda m: -m.score)   # best-first
+    assert all(m.score > 0 or m.kind == "curve" for m in kept)
+
+
+def test_find_maps_scored_and_sorted():
+    ms, _ = find_maps(_image())
+    assert ms.maps and all(isinstance(m.score, float) for m in ms.maps)
+    scores = [m.score for m in ms.maps]
+    assert scores == sorted(scores, reverse=True)

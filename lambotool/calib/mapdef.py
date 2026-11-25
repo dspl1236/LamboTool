@@ -66,8 +66,9 @@ class MapDef:
     offset: float = 0.0
     unit: str = ""
     endian: str = "be"             # "be" (PowerPC) | "le" (TriCore)
-    source: str = "manual"         # differential | fr | a2l | manual
+    source: str = "manual"         # differential | fr | a2l | manual | structural
     note: str = ""
+    score: float = 0.0             # map-finder quality score (0 for non-finder defs)
 
     @property
     def raw_length(self) -> int:
