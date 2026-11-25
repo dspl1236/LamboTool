@@ -200,20 +200,26 @@ touch the signed / HSM-protected flashing path.
 The Gallardo / Audi R8 V10 **MED9.1.x** engine (e.g. `420910552`) stores each SGO
 block (`format 0x11`) as an XOR-FF'd **BCB Type1** (Bosch) container — an ASCII
 section header plus a compressed binary payload. `lambotool med9 <file.sgo>`
-reads that container layer:
+reads the container layer (source `.S19`, stored checksum, Bosch format string,
+flash region `START_ADDRESS`..`END_ADDRESS`), and `--decode` decompresses the
+payload to plaintext flash:
 
 ```
-lambotool med9 420910552E__0040.sgo
+lambotool med9 420910552E__0040.sgo                 # container layer
+lambotool med9 420910552E__0040.sgo --decode        # + decompress, verify checksums
+lambotool med9 420910552E__0040.sgo --image out.bin # assemble a device image
 ```
 
-Per block it recovers the source `.S19`, the stored checksum, the Bosch format
-string (`BCB Type1 (C) R. Bosch GmbH 2000 …`) and the real flash region
-(`START_ADDRESS`..`END_ADDRESS`). The payload is **compressed** (the region is
-larger than the stored bytes — a size change means compression, not encryption),
-so this is the container layer, **not** plaintext flash: decompressing the BCB
-stream is a separate, unimplemented step, and `med9` is honest about that — it
-maps the block structure (addresses, checksums, extents) without fabricating an
-image.
+The payload is **compressed, not encrypted** (the region is larger than the
+stored bytes) — run-length coding under a short repeating XOR mask, with **no key
+and no signature**. The decode is accepted only if the stream's 24-bit checksum,
+the container `[CHECKSUM]` and the declared span all agree, and the SGO
+descriptor CRC-32 is cross-checked independently. It was verified on every one of
+the 9,948 `format 0x11` blocks across the 2020 VAG flash trees (see
+[`docs/bcb_type1_format.md`](docs/bcb_type1_format.md)). Decode/analysis only —
+nothing re-encodes, re-signs, or bypasses a signature check. The assembled image
+or a per-block `.bin` opens in `maps` / `diff` / `analyze` or the GUI
+Calibration tab for map viewing and editing.
 
 ## Calibration (Phase 2, in progress)
 
@@ -375,9 +381,10 @@ Capstone (BSD) as an optional `[analyze]` extra — the core stays pure-stdlib.
   pointer-table detection, optional Capstone disassembly) — which pins the ECU's
   CRC as a programming-time zlib CRC-32 (not a stored in-image checksum). Also
   done: A2L/DAMOS import, ODX-F flash reader, TriCore/AURIX image support, MED9
-  BCB container reader, platform fingerprinting, Funktionsrahmen map labelling,
-  and a **GUI map editor** (open image + defs, edit values on a heatmap grid,
-  write back a `.bin`). Remaining deep-decode follow-ups are proprietary-crypto
-  (BCB Type1 decompression, ODX payload decrypt, TriCore signed/HSM flash).
+  BCB container reader **and BCB Type1 decompression** (fmt 0x11 → plaintext
+  flash, checksum-verified), platform fingerprinting, Funktionsrahmen map
+  labelling, and a **GUI map editor** (open image + defs, edit values on a
+  heatmap grid, write back a `.bin`). Remaining deep-decode follow-ups are
+  proprietary-crypto (ODX payload decrypt, TriCore signed/HSM flash).
 - **Phase 3 (not started)** — on-car read/flash + SecurityAccess key recovery
   (bench only; this is a running engine — brick risk).
