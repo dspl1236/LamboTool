@@ -9,6 +9,7 @@ Usage::
     lambotool classify   <part-number>
     lambotool maps       <image> [--defs <maps.json>]
     lambotool diff       <path> [<path> ...] [--json <maps.json>]
+    lambotool findmaps   <image> [--json <maps.json>] [--data-dtype <t>] [--min-axis <n>]
     lambotool export-xdf <maps.json> [--out <out.xdf>] [--image <image>]
     lambotool checksum   <image> [--scan] [--algo <name>]
     lambotool analyze    <image> [--disasm <addr>] [--count <n>]
@@ -636,6 +637,45 @@ def cmd_med9(args) -> int:
     return 1 if failed else 0
 
 
+def cmd_findmaps(args) -> int:
+    from .calib.image import EngineImage
+    from .calib.mapfinder import find_maps
+    try:
+        img = EngineImage.load(args.image)
+        ms, axes = find_maps(img, data_dtype=args.data_dtype,
+                             min_axis=args.min_axis, max_axis=args.max_axis)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    n2d = sum(1 for m in ms.maps if m.kind == "curve")
+    n3d = sum(1 for m in ms.maps if m.kind == "map")
+    print(f"Image:        {args.image}")
+    print(f"Cal bank:     0x{img.cal_base:06X}..0x{img.cal_end:06X}")
+    print(f"Axes found:   {len(axes)}")
+    print(f"Tables found: {len(ms.maps)}  ({n2d} 2D curve, {n3d} 3D map)")
+    if axes:
+        print(f"\nAxis candidates ({min(args.limit, len(axes))} of {len(axes)}):")
+        for a in axes[:args.limit]:
+            rng = f"{a.values[0]}..{a.values[-1]}" if a.values else "-"
+            print(f"  @0x{a.address:06X}  {a.dtype}[{a.count}]  {rng}")
+    if ms.maps:
+        print(f"\nCandidate maps ({min(args.limit, len(ms.maps))} of {len(ms.maps)}):")
+        for m in ms.maps[:args.limit]:
+            if m.kind == "map":
+                ax = f"  x@0x{m.x_axis.address:06X}[{m.cols}] y@0x{m.y_axis.address:06X}[{m.rows}]"
+            elif m.x_axis is not None:
+                ax = f"  x@0x{m.x_axis.address:06X}[{m.cols}]"
+            else:
+                ax = ""
+            print(f"  @0x{m.address:06X} {m.kind:5s} {m.dtype} {m.rows}x{m.cols}{ax}")
+    if args.json:
+        ms.save_json(args.json)
+        print(f"\nwrote {args.json}  ({len(ms.maps)} maps)")
+    print("\nNote: structural heuristic — candidates to curate (verify in the GUI "
+          "editor or against a known axis), not confirmed maps.")
+    return 0
+
+
 def cmd_flash(args) -> int:
     from .flash import safety
     from .flash.sequence import build_flash_plan
@@ -800,6 +840,18 @@ def main() -> int:
     s.add_argument("--skip-header", type=int, default=0x200, dest="skip_header",
                    help="ignore the first N cal bytes (identity/structural header; default 512)")
 
+    s = sub.add_parser("findmaps", help="Find candidate 2D/3D maps in ONE image "
+                                        "(structural axis/table detection, no variants)")
+    s.add_argument("image")
+    s.add_argument("--json", help="write candidate map defs to this JSON")
+    s.add_argument("--data-dtype", default="u16", dest="data_dtype",
+                   help="element type for table data (default u16)")
+    s.add_argument("--min-axis", type=int, default=6, dest="min_axis",
+                   help="minimum axis length (default 6)")
+    s.add_argument("--max-axis", type=int, default=40, dest="max_axis",
+                   help="maximum axis length (default 40)")
+    s.add_argument("--limit", type=int, default=30, help="rows to print")
+
     s = sub.add_parser("export-xdf", help="Export a map-definition JSON to TunerPro XDF")
     s.add_argument("defs")
     s.add_argument("--out", "-o", help="output .xdf path (default: <defs>.xdf)")
@@ -916,6 +968,7 @@ def main() -> int:
         "classify": cmd_classify,
         "maps": cmd_maps,
         "diff": cmd_diff,
+        "findmaps": cmd_findmaps,
         "export-xdf": cmd_exportxdf,
         "checksum": cmd_checksum,
         "analyze": cmd_analyze,

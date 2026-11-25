@@ -267,6 +267,24 @@ lambotool maps 470909049AT__1645.sgo --defs maps.json
 lambotool export-xdf maps.json --out 470909049.xdf --image 470909049AT__1645.sgo
 ```
 
+### Single-image map finder
+
+`diff` needs several variants; **`lambotool findmaps <image>`** works on **one**
+image, like a standalone tuning tool. It detects breakpoint **axes**
+(strictly-increasing runs) and the **2D/3D tables** anchored on them — a data
+block after one axis is a 2D curve; two adjacent axes followed by a `rows×cols`
+block is a 3D map — and emits them as the same map definitions (so they export to
+XDF and open in the GUI editor).
+
+```
+lambotool findmaps 470909049__V121.sgo --json candidates.json
+```
+
+On a real Aventador calibration this surfaces hundreds of candidates (≈ 876 axes
+→ 707 tables on one dataset). They are **structural heuristics to curate**, not
+confirmed maps (no code-pointer analysis), so expect false positives among the
+real ones — the GUI editor and `label` are for triaging them.
+
 Candidate maps are emitted as `block` regions (address + raw length). Definitions
 have a canonical JSON form and export to **TunerPro XDF**.
 
