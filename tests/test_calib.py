@@ -124,3 +124,49 @@ def test_xdf_export():
     assert "XDFTABLE" in xdf           # the map
     assert "rpm_limit" in xdf and "torque" in xdf
     assert f"0x{SCALAR_OFF:X}" in xdf  # mmedaddress of the scalar
+
+
+def test_mapdef_write_roundtrip():
+    b = make_image(seed=5)
+    buf = bytearray(b)
+    s = MapDef("s", SCALAR_OFF, kind="scalar", dtype="u16")
+    assert s.read(buf) == 1000 + 5 * 777
+    s.write(buf, 4242)
+    assert s.read(bytes(buf)) == 4242
+    curve = MapDef("c", MAP_OFF, kind="curve", dtype="u16", rows=1, cols=16)
+    newvals = [100 + i for i in range(16)]
+    curve.write(buf, newvals)
+    assert curve.read(bytes(buf)) == newvals
+
+
+def test_mapdef_write_is_read_inverse():
+    # write(read(x)) must leave the bytes untouched for identity scaling.
+    b = make_image(seed=3)
+    for m in (MapDef("s", SCALAR_OFF, kind="scalar", dtype="u16"),
+              MapDef("c", MAP_OFF, kind="curve", dtype="u16", rows=1, cols=16)):
+        buf = bytearray(b)
+        m.write(buf, m.read(b))
+        assert bytes(buf) == b
+
+
+def test_mapdef_encode_clamps_and_scales():
+    # unsigned 8-bit clamps to [0, 255]; signed 8-bit to [-128, 127]
+    assert MapDef("x", 0, dtype="u8").encode_value(300) == 255
+    assert MapDef("x", 0, dtype="u8").encode_value(-5) == 0
+    assert MapDef("x", 0, dtype="s8").encode_value(-200) == -128
+    assert MapDef("x", 0, dtype="s8").encode_value(200) == 127
+    # scaling inverse: raw = (value - offset) / factor
+    assert MapDef("x", 0, dtype="u16", factor=0.25, offset=10).encode_value(20) == 40
+    # a scaled 2D write/read round-trips exactly
+    buf = bytearray(b"\x00" * 16)
+    mp = MapDef("m", 0, kind="map", dtype="u16", rows=2, cols=2, factor=0.5)
+    mp.write(buf, [[2.0, 4.0], [6.0, 8.0]])
+    assert mp.read(bytes(buf)) == [[2.0, 4.0], [6.0, 8.0]]
+
+
+def test_mapdef_write_float():
+    buf = bytearray(b"\x00" * 4)
+    m = MapDef("f", 0, kind="scalar", dtype="f32")
+    m.write(buf, 1.5)
+    assert struct.unpack(">f", bytes(buf))[0] == 1.5
+    assert m.read(bytes(buf)) == 1.5

@@ -15,10 +15,16 @@ It wraps the Phase-1 read/catalog functions directly (it imports and calls
   ``docs/catalog.json``) into a searchable / sortable table of ECUs, filter by
   module class and platform, and drill into a part number to see its variants
   and build labels.
+* **Calibration** tab — open a device image (``.bin`` or ``.sgo``) and a
+  map-definition JSON (from ``lambotool diff`` / ``a2l``), then view each map's
+  values as an editable grid with a value heatmap, edit cells in physical units,
+  apply the change back into a working copy of the image and save the edited
+  ``.bin``. Reads/writes via :mod:`lambotool.calib.mapdef`; honest about the
+  ECU's programming-time checksum (nothing to correct in-image).
 
-Everything is offline and read-only. Firmware paths are chosen by the user at
-runtime; nothing is bundled, nothing is written except the image / catalog
-files the user names. Launch with ``lambotool-gui`` or ``python -m lambotool.gui``.
+Everything is offline. Firmware paths are chosen by the user at runtime; nothing
+is bundled, nothing is written except the image / catalog files the user names.
+Launch with ``lambotool-gui`` or ``python -m lambotool.gui``.
 """
 
 from __future__ import annotations
@@ -49,6 +55,29 @@ def _human_size(n: int) -> str:
     if n and n % 1024 == 0:
         return f"{n // 1024} KiB"
     return f"{n:,} B"
+
+
+# ── calibration-editor helpers (pure; unit-tested without a display) ──────────
+_CAL_MAX_CELLS = 1024               # above this a map is shown read-only
+_HEAT_STOPS = ((0.0, (43, 108, 176)), (0.5, (237, 242, 247)), (1.0, (197, 48, 48)))
+
+
+def _fmt_cell(value) -> str:
+    """Format a scaled map value for an editor cell: integral values show with
+    no decimal point, fractional values compactly."""
+    f = float(value)
+    return str(int(f)) if f.is_integer() else f"{f:g}"
+
+
+def _heat_color(frac: float) -> str:
+    """Map a 0..1 fraction to a blue -> light -> red hex colour (value heatmap)."""
+    frac = 0.0 if frac < 0 else 1.0 if frac > 1 else frac
+    for (f0, c0), (f1, c1) in zip(_HEAT_STOPS, _HEAT_STOPS[1:]):
+        if frac <= f1:
+            t = 0.0 if f1 == f0 else (frac - f0) / (f1 - f0)
+            r, g, b = (int(round(c0[i] + (c1[i] - c0[i]) * t)) for i in range(3))
+            return f"#{r:02x}{g:02x}{b:02x}"
+    return "#c53030"
 
 
 # The identification fields shown on the file tab, in display order.
@@ -107,6 +136,15 @@ class LamboToolApp:
         self._build_queue: "queue.Queue" = queue.Queue()
         self._building = False
 
+        # Calibration-editor state.
+        self._cal_img = None                        # EngineImage
+        self._cal_buf: bytearray | None = None      # mutable working copy of the image
+        self._mapset = None                         # MapSet
+        self._cur_map = None                        # MapDef being edited
+        self._cur_grid: list | None = None          # last values grid (for heat redraw)
+        self._cell_vars: list[list[tk.StringVar]] = []
+        self._cal_dirty = False
+
         self._status = tk.StringVar(value="Ready.")
 
         self._build_menu()
@@ -115,6 +153,7 @@ class LamboToolApp:
         self.nb.pack(fill="both", expand=True, padx=6, pady=(6, 0))
         self._build_file_tab()
         self._build_catalog_tab()
+        self._build_calib_tab()
 
         status = ttk.Label(root, textvariable=self._status, anchor="w",
                            relief="sunken", padding=(6, 2))
@@ -700,6 +739,282 @@ class LamboToolApp:
         self.detail_text.delete("1.0", "end")
         self.detail_text.insert("1.0", "\n".join(lines))
         self.detail_text.config(state="disabled")
+
+    # ── calibration / map-editor tab ──────────────────────────────────────────
+    def _build_calib_tab(self) -> None:
+        tab = ttk.Frame(self.nb, padding=6)
+        self.nb.add(tab, text="Calibration")
+
+        bar = ttk.Frame(tab)
+        bar.pack(fill="x", pady=(0, 6))
+        ttk.Button(bar, text="Open image…", command=self._cal_open_image).pack(side="left")
+        self.cal_img_var = tk.StringVar()
+        ttk.Entry(bar, textvariable=self.cal_img_var, state="readonly").pack(
+            side="left", fill="x", expand=True, padx=6)
+        ttk.Button(bar, text="Load maps…", command=self._cal_load_maps).pack(side="left")
+        self.cal_save_btn = ttk.Button(bar, text="Save image as…",
+                                       command=self._cal_save_image, state="disabled")
+        self.cal_save_btn.pack(side="left", padx=(6, 0))
+
+        pane = ttk.Panedwindow(tab, orient="horizontal")
+        pane.pack(fill="both", expand=True)
+
+        # Left: the map list.
+        left = ttk.Frame(pane)
+        pane.add(left, weight=1)
+        self.cal_maps_var = tk.StringVar(value="No maps loaded.")
+        ttk.Label(left, textvariable=self.cal_maps_var, anchor="w",
+                  foreground=_MUTED).pack(fill="x")
+        mcols = ("name", "addr", "kind", "geom")
+        self.map_tree = ttk.Treeview(left, columns=mcols, show="headings")
+        for c, (txt, w, anc) in {
+            "name": ("Map", 150, "w"), "addr": ("Address", 80, "center"),
+            "kind": ("Kind", 60, "w"), "geom": ("R×C", 60, "center"),
+        }.items():
+            self.map_tree.heading(c, text=txt)
+            self.map_tree.column(c, width=w, anchor=anc, stretch=(c == "name"))
+        msb = ttk.Scrollbar(left, orient="vertical", command=self.map_tree.yview)
+        self.map_tree.configure(yscrollcommand=msb.set)
+        self.map_tree.pack(side="left", fill="both", expand=True)
+        msb.pack(side="right", fill="y")
+        self.map_tree.bind("<<TreeviewSelect>>", self._cal_on_select)
+
+        # Right: the editor.
+        right = ttk.Frame(pane)
+        pane.add(right, weight=3)
+        self.cal_info = tk.StringVar(value="Open an image and load a map-definition JSON.")
+        ttk.Label(right, textvariable=self.cal_info, anchor="w", justify="left",
+                  wraplength=560).pack(fill="x")
+
+        body = ttk.Frame(right)
+        body.pack(fill="both", expand=True, pady=(4, 0))
+
+        gw = ttk.LabelFrame(body, text="Values (physical units)", padding=2)
+        gw.pack(side="left", fill="both", expand=True)
+        gw.rowconfigure(0, weight=1)
+        gw.columnconfigure(0, weight=1)
+        self.cell_canvas = tk.Canvas(gw, highlightthickness=0, background="white")
+        self.cell_frame = ttk.Frame(self.cell_canvas)
+        cvsb = ttk.Scrollbar(gw, orient="vertical", command=self.cell_canvas.yview)
+        chsb = ttk.Scrollbar(gw, orient="horizontal", command=self.cell_canvas.xview)
+        self.cell_canvas.configure(yscrollcommand=cvsb.set, xscrollcommand=chsb.set)
+        self.cell_canvas.create_window((0, 0), window=self.cell_frame, anchor="nw")
+        self.cell_frame.bind("<Configure>", lambda e: self.cell_canvas.configure(
+            scrollregion=self.cell_canvas.bbox("all")))
+        self.cell_canvas.grid(row=0, column=0, sticky="nsew")
+        cvsb.grid(row=0, column=1, sticky="ns")
+        chsb.grid(row=1, column=0, sticky="ew")
+
+        hmf = ttk.LabelFrame(body, text="Heatmap", padding=2)
+        hmf.pack(side="left", fill="both", expand=True, padx=(4, 0))
+        self.heat_canvas = tk.Canvas(hmf, background="white", highlightthickness=0,
+                                     width=220)
+        self.heat_canvas.pack(fill="both", expand=True)
+        self.heat_canvas.bind("<Configure>", lambda e: self._cal_draw_heat())
+
+        act = ttk.Frame(right)
+        act.pack(fill="x", pady=(4, 0))
+        self.cal_apply_btn = ttk.Button(act, text="Apply to image",
+                                        command=self._cal_apply, state="disabled")
+        self.cal_apply_btn.pack(side="left")
+        ttk.Button(act, text="Revert cells", command=self._cal_revert_cells).pack(
+            side="left", padx=(6, 0))
+        self.cal_dirty_var = tk.StringVar(value="")
+        ttk.Label(act, textvariable=self.cal_dirty_var,
+                  foreground="#b7791f").pack(side="left", padx=(10, 0))
+
+        self.cal_ck_var = tk.StringVar(value="")
+        ttk.Label(right, textvariable=self.cal_ck_var, anchor="w", foreground=_MUTED,
+                  wraplength=760, justify="left").pack(fill="x", pady=(4, 0))
+
+    def _cal_open_image(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Open engine image",
+            filetypes=[("Engine image", "*.bin *.sgo *.sgm"), ("All files", "*.*")])
+        if not path:
+            return
+        from .calib.image import EngineImage
+        try:
+            img = EngineImage.load(path)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Could not open image", f"{path}\n\n{e}")
+            return
+        self._cal_img = img
+        self._cal_buf = bytearray(img.data)
+        self._cal_dirty = False
+        self._update_cal_dirty()
+        self.cal_img_var.set(path)
+        self._cal_set_checksum_note()
+        self._set_status(f"Loaded image {Path(path).name} "
+                         f"({_human_size(img.device_size)})")
+        if self._cur_map is not None:
+            self._cal_show_map(self._cur_map)
+
+    def _cal_load_maps(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Load map definitions",
+            filetypes=[("Map-definition JSON", "*.json"), ("All files", "*.*")])
+        if not path:
+            return
+        from .calib.mapdef import MapSet
+        try:
+            ms = MapSet.load_json(path)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Could not load maps", f"{path}\n\n{e}")
+            return
+        self._mapset = ms
+        self._cal_fill_map_tree()
+        self.cal_maps_var.set(f"{Path(path).name}  —  {len(ms.maps)} maps")
+        self._set_status(f"Loaded {len(ms.maps)} map defs from {Path(path).name}")
+
+    def _cal_fill_map_tree(self) -> None:
+        self.map_tree.delete(*self.map_tree.get_children())
+        self._cur_map = None
+        if not self._mapset:
+            return
+        for i, m in enumerate(self._mapset.maps):
+            geom = "scalar" if m.kind == "scalar" else f"{m.rows}×{m.cols}"
+            self.map_tree.insert("", "end", iid=str(i), values=(
+                m.name, f"0x{m.address:06X}", m.kind, geom))
+
+    def _cal_on_select(self, event=None) -> None:
+        sel = self.map_tree.selection()
+        if not sel or not self._mapset:
+            return
+        try:
+            m = self._mapset.maps[int(sel[0])]
+        except (ValueError, IndexError):
+            return
+        self._cal_show_map(m)
+
+    def _cal_show_map(self, m) -> None:
+        self._cur_map = m
+        for w in self.cell_frame.winfo_children():
+            w.destroy()
+        self._cell_vars = []
+        self._cur_grid = None
+
+        info = [m.name, f"@0x{m.address:06X}", f"{m.dtype}/{m.endian}",
+                f"{m.rows}×{m.cols} ({m.kind})"]
+        if not (m.factor == 1.0 and m.offset == 0.0):
+            info.append(f"×{m.factor:g}" + ("" if m.offset == 0 else f"{m.offset:+g}"))
+        if m.unit:
+            info.append(f"[{m.unit}]")
+        info.append(f"src={m.source}")
+
+        if self._cal_buf is None:
+            self.cal_info.set("   ".join(info) + "   — open an image to view/edit values")
+            self.cal_apply_btn.config(state="disabled")
+            self.heat_canvas.delete("all")
+            return
+        if m.address + m.raw_length > len(self._cal_buf):
+            self.cal_info.set("   ".join(info) + "   — out of range for this image")
+            self.cal_apply_btn.config(state="disabled")
+            self.heat_canvas.delete("all")
+            return
+        try:
+            grid = m.as_grid(m.read(bytes(self._cal_buf)))
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Could not read map", str(e))
+            return
+
+        ncells = m.rows * m.cols
+        editable = ncells <= _CAL_MAX_CELLS
+        ttk.Label(self.cell_frame, text=m.dtype, foreground=_MUTED,
+                  font=("TkDefaultFont", 8)).grid(row=0, column=0, padx=1, pady=1)
+        for c in range(m.cols):
+            ttk.Label(self.cell_frame, text=str(c), foreground=_MUTED,
+                      font=("TkDefaultFont", 8)).grid(row=0, column=c + 1)
+        for r in range(m.rows):
+            ttk.Label(self.cell_frame, text=str(r), foreground=_MUTED,
+                      font=("TkDefaultFont", 8)).grid(row=r + 1, column=0, padx=(0, 3))
+            rowvars = []
+            for c in range(m.cols):
+                var = tk.StringVar(value=_fmt_cell(grid[r][c]))
+                e = ttk.Entry(self.cell_frame, textvariable=var, width=8,
+                              justify="right")
+                if not editable:
+                    e.config(state="readonly")
+                e.grid(row=r + 1, column=c + 1, padx=1, pady=1)
+                rowvars.append(var)
+            self._cell_vars.append(rowvars)
+
+        suffix = "" if editable else f"   — {ncells} cells, read-only (edit maps ≤ {_CAL_MAX_CELLS})"
+        self.cal_info.set("   ".join(info) + suffix)
+        self.cal_apply_btn.config(state=("normal" if editable else "disabled"))
+        self._cur_grid = grid
+        self._cal_draw_heat()
+
+    def _cal_draw_heat(self) -> None:
+        c = self.heat_canvas
+        c.delete("all")
+        grid = self._cur_grid
+        if not grid or not grid[0]:
+            return
+        rows, cols = len(grid), len(grid[0])
+        flat = [float(v) for row in grid for v in row]
+        lo, hi = min(flat), max(flat)
+        w = c.winfo_width() or 220
+        h = c.winfo_height() or 160
+        cw, ch = max(1.0, w / cols), max(1.0, h / rows)
+        for r in range(rows):
+            for col in range(cols):
+                frac = 0.5 if hi == lo else (float(grid[r][col]) - lo) / (hi - lo)
+                c.create_rectangle(col * cw, r * ch, (col + 1) * cw, (r + 1) * ch,
+                                   fill=_heat_color(frac), outline="")
+
+    def _cal_apply(self) -> None:
+        m = self._cur_map
+        if m is None or self._cal_buf is None or not self._cell_vars:
+            return
+        try:
+            grid = [[float(var.get()) for var in row] for row in self._cell_vars]
+        except ValueError:
+            messagebox.showerror("Invalid value",
+                                 "Every cell must be a number.")
+            return
+        values = (grid[0][0] if m.kind == "scalar"
+                  else grid[0] if m.rows == 1 else grid)
+        m.write(self._cal_buf, values)
+        self._cal_dirty = True
+        self._update_cal_dirty()
+        self._cal_show_map(m)   # re-read so clamped/rounded stored values show
+        self._set_status(f"Applied {m.name} to the working image")
+
+    def _cal_revert_cells(self) -> None:
+        if self._cur_map is not None:
+            self._cal_show_map(self._cur_map)
+
+    def _cal_save_image(self) -> None:
+        if self._cal_buf is None:
+            messagebox.showinfo("No image", "Open an image first.")
+            return
+        stem = Path(self.cal_img_var.get()).stem if self.cal_img_var.get() else "edited"
+        out = filedialog.asksaveasfilename(
+            title="Save edited image", defaultextension=".bin",
+            initialfile=f"{stem}_edit.bin",
+            filetypes=[("Binary image", "*.bin"), ("All files", "*.*")])
+        if not out:
+            return
+        try:
+            Path(out).write_bytes(bytes(self._cal_buf))
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Save failed", str(e))
+            return
+        self._cal_dirty = False
+        self._update_cal_dirty()
+        self._set_status(f"Saved edited image -> {out}  ({len(self._cal_buf):,} bytes)")
+
+    def _update_cal_dirty(self) -> None:
+        self.cal_save_btn.config(state=("normal" if self._cal_dirty else "disabled"))
+        self.cal_dirty_var.set("● unsaved edits" if self._cal_dirty else "")
+
+    def _cal_set_checksum_note(self) -> None:
+        self.cal_ck_var.set(
+            "Checksum: this ECU uses a programming-time CRC-32 (computed over the "
+            "transferred blocks during flashing), not a stored in-image checksum — "
+            "there is no checksum word to correct after an edit. Flash the saved "
+            "image with a tool that recomputes the transfer CRC.")
 
 
 def main() -> int:

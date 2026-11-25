@@ -92,6 +92,44 @@ class MapDef:
             return rows[0]
         return rows
 
+    def encode_value(self, value: float) -> int | float:
+        """Scaled (physical) value -> the raw stored number, the inverse of the
+        scaling :meth:`read` applies. Integer dtypes are rounded and clamped to
+        the type's range; float dtypes are passed through unrounded."""
+        _, size, signed, is_float = DTYPES[self.dtype]
+        if is_float:
+            return float(value)
+        raw = round((value - self.offset) / self.factor) if self.factor else 0
+        bits = size * 8
+        lo, hi = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
+        return max(lo, min(hi, int(raw)))
+
+    def as_grid(self, values) -> list:
+        """Normalise :meth:`read`-shaped values (a scalar, a single row, or rows
+        of cols) into a rows x cols nested list."""
+        if self.kind == "scalar" or (self.rows == 1 and self.cols == 1):
+            v = values
+            while isinstance(v, (list, tuple)):
+                v = v[0]
+            return [[v]]
+        if self.rows == 1:
+            return [list(values)]
+        return [list(r) for r in values]
+
+    def write(self, buf: bytearray, values) -> None:
+        """Encode ``values`` (the same shape :meth:`read` returns) back into
+        ``buf`` in place, at this map's address. ``buf`` is a mutable bytearray
+        that must already be large enough to hold the map. Round-trips exactly
+        with :meth:`read` for identity scaling (factor 1, offset 0)."""
+        fmt = dtype_fmt(self.dtype, self.endian)
+        size = dtype_size(self.dtype)
+        grid = self.as_grid(values)
+        off = self.address
+        for r in range(self.rows):
+            for c in range(self.cols):
+                struct.pack_into(fmt, buf, off, self.encode_value(grid[r][c]))
+                off += size
+
 
 @dataclass
 class MapSet:
