@@ -177,6 +177,23 @@ so the payload is **not** plaintext flash. The reader reports the method and can
 write the raw (still-encrypted) blocks with `--extract`, without pretending to
 produce a clean image — decoding the Bosch method is out of scope here.
 
+**`--match <dump>`** recovers a block's **plaintext without decrypting**: the
+per-block `FW-CHECKSUM` is the CRC-32 of the *uncompressed, unencrypted* block,
+so for a flash dump (`.hex` / `.bin`) of the same software version LamboTool
+locates each block by that CRC and (with `--recover <dir>`) writes out the
+plaintext. No key, no decryption, no signature work. Verified on the real
+Porsche `9Y0907589` MG1 container against an AURIX PFLASH dump: 5 of its 6 blocks
+located and recovered.
+
+```
+lambotool odx FL_9Y0907589_Z714__V001.odx [--extract <dir>] \
+              [--match <dump.hex|.bin>] [--base <addr>] [--recover <dir>]
+```
+
+An actual **method-2A decrypt** stays key-gated by design: it would be an
+ordinary decrypt+decompress step *only if you supply a key legitimately held for
+your own ECU* — LamboTool ships no key and no key-recovery.
+
 ## TriCore / AURIX images
 
 `lambotool tricore <file.hex|.bin>` loads an Infineon TriCore / AURIX dump
