@@ -17,6 +17,7 @@ Usage::
     lambotool odx        <file.odx> [--extract <dir>]
     lambotool tricore    <file.hex|.bin> [--base <hex>] [--disasm <addr>]
     lambotool med9       <file.sgo> [--decode] [-d <dir>] [--image <out.bin>] [--mask <m>]
+    lambotool flash      <status|plan|sim> [<image>] [--address <a>] [--chunk <n>]
     lambotool label      <maps.json> [--suggest] [--apply <labels.json>] [--list]
 
 All commands are offline and read-only. Firmware paths are passed as arguments;
@@ -608,6 +609,58 @@ def cmd_med9(args) -> int:
     return 1 if failed else 0
 
 
+def cmd_flash(args) -> int:
+    from .flash import safety
+    from .flash.sequence import build_flash_plan
+
+    if args.action == "status":
+        print(safety.status())
+        print("No hardware transport ships; `plan` and `sim` run entirely offline.")
+        return 0
+
+    if not args.image:
+        print("ERROR: `flash plan` / `flash sim` need an image file", file=sys.stderr)
+        return 1
+    try:
+        data = Path(args.image).read_bytes()
+    except OSError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+    addr = int(args.address, 0)
+    size = int(args.size, 0) if args.size else len(data) - addr
+    block = data[addr:addr + size]
+    if not block:
+        print(f"ERROR: slice @0x{addr:X} size {size} is empty for this image",
+              file=sys.stderr)
+        return 1
+    plan = build_flash_plan(Path(args.image).stem, addr, block,
+                            chunk=int(args.chunk, 0), level=args.level)
+    print(plan.summary())
+    if args.action == "plan":
+        return 0
+
+    # sim: run the sequence against an in-process simulated ECU (no hardware)
+    from .flash import UdsClient
+    from .flash.securityaccess import XorMaskKey
+    from .flash.sequence import execute_plan
+    from .flash.simecu import SimEcu
+    from .flash.transport import SimTransport
+    algo = XorMaskKey(b"\xA5")                       # illustrative sim key only
+    client = UdsClient(SimTransport(SimEcu(algorithm=algo, level=args.level)))
+    print("\nSimulated run (in-process ECU, nothing leaves the process):")
+    try:
+        log = execute_plan(client, plan, block, algorithm=algo)
+    except Exception as e:
+        print(f"  simulation error: {e}", file=sys.stderr)
+        return 1
+    for r in log:
+        print(f"  [{'ok' if r.ok else 'FAIL'}] {r.name}"
+              + (f"  ({r.detail})" if r.detail else ""))
+    print(f"\n{safety.status()}")
+    return 0
+
+
 def cmd_label(args) -> int:
     import json
 
@@ -788,6 +841,21 @@ def main() -> int:
                    help="force the XOR mask: ASCII text or hex:AABB.. "
                         "(default: auto — known masks, then derive)")
 
+    s = sub.add_parser("flash", help="Phase 3 scaffolding: UDS reflash plan / "
+                                     "simulated run (flashing is DISABLED)")
+    s.add_argument("action", choices=["status", "plan", "sim"],
+                   help="status: show the write-safety gate; plan: print the UDS "
+                        "reflash sequence for an image slice; sim: run it against "
+                        "an in-process simulated ECU (offline)")
+    s.add_argument("image", nargs="?", help="device .bin (for plan / sim)")
+    s.add_argument("--address", default="0x0",
+                   help="flash/file address of the block (default 0x0)")
+    s.add_argument("--size", help="block size in bytes (default: to end of file)")
+    s.add_argument("--chunk", default="0x400",
+                   help="TransferData block size (default 0x400)")
+    s.add_argument("--level", type=lambda x: int(x, 0), default=1,
+                   help="SecurityAccess level (default 1)")
+
     s = sub.add_parser("label", help="Suggest / apply Funktionsrahmen labels on "
                                      "discovered maps")
     s.add_argument("file", nargs="?", help="map-definition JSON (from `diff`)")
@@ -820,6 +888,7 @@ def main() -> int:
         "odx": cmd_odx,
         "tricore": cmd_tricore,
         "med9": cmd_med9,
+        "flash": cmd_flash,
         "label": cmd_label,
     }[args.command](args)
 
