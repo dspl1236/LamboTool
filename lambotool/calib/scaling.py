@@ -76,3 +76,40 @@ def guess_axis(values: List[int], dtype: str) -> Optional[ScaleGuess]:
         g.append(ScaleGuess("pressure", "mbar", 1.0, 0.0, 0.3, "manifold-pressure range"))
 
     return max(g, key=lambda x: x.confidence) if g else None
+
+
+# Confidently-identified axis quantities that give a map's data some context.
+QUANTITIES = frozenset({"rpm", "temperature", "percent", "pressure", "lambda", "index"})
+DATA_APPLY_THRESHOLD = 0.3
+
+
+def guess_data(axis_quantities, vmin: int, vmax: int,
+               is_map: bool) -> Optional[ScaleGuess]:
+    """Guess a map's **data** quantity / unit from the quantities of its axes plus
+    the data's raw value range. This is far more ambiguous than an axis (many
+    quantities share a range), so confidences are low and a guess is made only
+    when the data range plausibly fits a candidate. Pass only the axes that were
+    confidently identified. Returns the best match, or ``None``."""
+    q = set(axis_quantities)
+    cands: List[ScaleGuess] = []
+
+    def add(quantity, unit, factor, offset, lo, hi, conf):
+        if lo <= vmin and vmax <= hi:          # data range fits this quantity
+            cands.append(ScaleGuess(quantity, unit, factor, offset, conf,
+                                    "from axis pair + data range"))
+
+    if is_map and "rpm" in q:                  # a 3D map with an rpm axis = engine map
+        add("lambda", "λ", 0.001, 0.0, 600, 1500, 0.40)
+        add("ignition", "°", 1.0, 0.0, -20, 70, 0.35)
+        add("boost", "mbar", 1.0, 0.0, 800, 2600, 0.30)
+        add("torque", "Nm", 1.0, 0.0, 0, 700, 0.25)
+        add("fuel", "%", 1.0, 0.0, 0, 200, 0.22)
+    if "rpm" in q and "temperature" in q:      # warm-up / temp correction
+        add("correction", "%", 1.0, 0.0, 0, 250, 0.30)
+    if "temperature" in q and "rpm" not in q:
+        add("correction", "%", 1.0, 0.0, 0, 250, 0.25)
+    if not is_map and "rpm" in q:              # a 2D function of rpm
+        add("torque", "Nm", 1.0, 0.0, 0, 700, 0.25)
+        add("ignition", "°", 1.0, 0.0, -20, 70, 0.20)
+
+    return max(cands, key=lambda x: x.confidence) if cands else None

@@ -283,10 +283,14 @@ lambotool findmaps 470909049__V121.sgo --json candidates.json
 Each axis is also given a heuristic **scaling / unit guess** from its value range
 and shape (RPM, °C, %, index …): a confident guess sets the axis `factor` /
 `offset` / `unit` and names the table after it (`curve_rpm_…`, `map_rpm_temperature_…`),
-while a weak guess is reported with a `?` but not applied. There is no ground
-truth without an A2L, so units are inferred, never read — and map/cell **data**
-is left unscaled (its unit can't be told apart structurally). `--no-scale`
-disables the guessing.
+while a weak guess is reported with a `?` but not applied. A map's **data** unit
+is then inferred from the axis pair plus the data's value range — a 3D map on an
+RPM axis whose cells sit in ~600–1500 is likely a lambda target (`λ`, ×0.001),
+in ~−20–70 ignition timing (`°`), an RPM×temperature map a warm-up correction
+(`%`), and so on. This is much more ambiguous than an axis, so it applies only on
+a distinctive range match (others are noted as hints) — on one real dataset it
+units ~2 maps and hints a handful more. There is no ground truth without an A2L,
+so every unit is inferred, never read; `--no-scale` disables all of it.
 
 Candidates are then **scored and de-duplicated**: each gets a quality score
 (0–1) from its data smoothness, whether its axes carry a unit, and classic

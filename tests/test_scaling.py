@@ -6,7 +6,7 @@ these check the common cases and the confidence/apply behaviour.
 
 from __future__ import annotations
 
-from lambotool.calib.scaling import APPLY_THRESHOLD, guess_axis
+from lambotool.calib.scaling import APPLY_THRESHOLD, guess_axis, guess_data
 
 
 def test_rpm():
@@ -43,3 +43,14 @@ def test_no_guess():
 
 def test_threshold_sane():
     assert 0.0 < APPLY_THRESHOLD <= 1.0
+
+
+def test_guess_data_from_axis_pair_and_range():
+    assert guess_data({"rpm", "percent"}, 850, 1050, True).quantity == "lambda"
+    assert guess_data({"rpm", "percent"}, 10, 45, True).quantity == "ignition"
+    assert guess_data({"rpm", "temperature"}, 80, 180, True).quantity == "correction"
+
+
+def test_guess_data_none():
+    assert guess_data(set(), 10, 45, True) is None                    # no context
+    assert guess_data({"rpm", "percent"}, 5000, 6000, True) is None   # no range fits
