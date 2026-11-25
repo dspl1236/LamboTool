@@ -304,6 +304,19 @@ They are still **structural heuristics to curate**, not confirmed maps (no
 code-pointer analysis), so expect false positives among the real ones — the GUI
 editor and `label` are for triaging them.
 
+**`--a2l <file.a2l>`** turns guesses into ground truth where a DAMOS exists:
+discovered maps are cross-matched to the A2L's characteristics **by address**, and
+a match adopts the real name, scaling and unit (the structural score is kept).
+`--addr-base` lines up address spaces (e.g. `0x80000000` for a TriCore A2L against
+a dump read at file offsets) and `--addr-tol` allows a near match. The Aventador
+`470909049` has no A2L — this is for the Bosch platforms (MED9 / MG1 / MED17);
+verified against the real 55,290-def MG1 DAMOS (sample addresses resolve straight
+to their `DATA_…` names).
+
+```
+lambotool findmaps dump.bin --a2l DMG1008…C10.a2l --addr-base 0x80000000 --json confirmed.json
+```
+
 Candidate maps are emitted as `block` regions (address + raw length). Definitions
 have a canonical JSON form and export to **TunerPro XDF**.
 

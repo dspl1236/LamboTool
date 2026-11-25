@@ -9,7 +9,7 @@ Usage::
     lambotool classify   <part-number>
     lambotool maps       <image> [--defs <maps.json>]
     lambotool diff       <path> [<path> ...] [--json <maps.json>]
-    lambotool findmaps   <image> [--json <maps.json>] [--data-dtype <t>] [--min-axis <n>]
+    lambotool findmaps   <image> [--json <maps.json>] [--a2l <file.a2l>] [--data-dtype <t>]
     lambotool export-xdf <maps.json> [--out <out.xdf>] [--image <image>]
     lambotool checksum   <image> [--scan] [--algo <name>]
     lambotool analyze    <image> [--disasm <addr>] [--count <n>]
@@ -678,6 +678,26 @@ def cmd_findmaps(args) -> int:
             du = f" [{m.unit}]" if m.unit else ""
             print(f"  s={m.score:.2f}  @0x{m.address:06X} {m.kind:5s} {m.dtype} "
                   f"{m.rows}x{m.cols}{du}{ax}  {m.name}")
+    if args.a2l:
+        from .calib.a2l import import_a2l
+        from .calib.crossmatch import confirm_maps
+        try:
+            ref = import_a2l(args.a2l)
+        except Exception as e:
+            print(f"ERROR reading A2L: {e}", file=sys.stderr)
+            return 1
+        ms, nmatch, ntot = confirm_maps(ms, ref, base=int(args.addr_base, 0),
+                                        tol=int(args.addr_tol, 0))
+        print(f"\nA2L cross-match ({Path(args.a2l).name}, {len(ref.maps)} defs): "
+              f"{nmatch} of {ntot} finder candidate(s) confirmed")
+        named = [m for m in ms.maps if m.source == "a2l"]
+        for m in named[:args.limit]:
+            geom = "scalar" if m.kind == "scalar" else f"{m.rows}x{m.cols}"
+            unit = f" [{m.unit}]" if m.unit else ""
+            print(f"  @0x{m.address:06X} {m.kind:6s} {geom}{unit}  {m.name}")
+        if len(named) > args.limit:
+            print(f"  ... (+{len(named) - args.limit} more confirmed)")
+
     if args.json:
         ms.save_json(args.json)
         print(f"\nwrote {args.json}  ({len(ms.maps)} maps)")
@@ -864,6 +884,13 @@ def main() -> int:
                    help="maximum axis length (default 40)")
     s.add_argument("--no-scale", action="store_true", dest="no_scale",
                    help="do not guess axis units / scaling")
+    s.add_argument("--a2l", metavar="FILE",
+                   help="confirm discovered maps against an A2L/DAMOS by address "
+                        "(adopts the real names / scaling / units)")
+    s.add_argument("--addr-base", default="0x0", dest="addr_base",
+                   help="subtract this from A2L addresses when matching (e.g. 0x80000000)")
+    s.add_argument("--addr-tol", default="0", dest="addr_tol",
+                   help="match within this many bytes (default: exact)")
     s.add_argument("--limit", type=int, default=30, help="rows to print")
 
     s = sub.add_parser("export-xdf", help="Export a map-definition JSON to TunerPro XDF")
