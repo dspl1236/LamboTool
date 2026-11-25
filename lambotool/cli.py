@@ -653,7 +653,8 @@ def cmd_findmaps(args) -> int:
     print(f"Image:        {args.image}")
     print(f"Cal bank:     0x{img.cal_base:06X}..0x{img.cal_end:06X}")
     print(f"Axes found:   {len(axes)}  ({scaled} with a unit/scale guess applied)")
-    print(f"Tables found: {len(ms.maps)}  ({n2d} 2D curve, {n3d} 3D map)")
+    print(f"Tables found: {len(ms.maps)} kept  ({n2d} 2D curve, {n3d} 3D map) "
+          "— deduped, ranked best-first")
     if axes:
         print(f"\nAxis candidates ({min(args.limit, len(axes))} of {len(axes)}):")
         for a in axes[:args.limit]:
@@ -666,7 +667,7 @@ def cmd_findmaps(args) -> int:
                 hint = f"  -> {g.quantity}{mark} [{g.unit or '-'}{sc}] c={g.confidence:.2f}"
             print(f"  @0x{a.address:06X}  {a.dtype}[{a.count}]  {rng}{hint}")
     if ms.maps:
-        print(f"\nCandidate maps ({min(args.limit, len(ms.maps))} of {len(ms.maps)}):")
+        print(f"\nTop candidate maps ({min(args.limit, len(ms.maps))} of {len(ms.maps)}):")
         for m in ms.maps[:args.limit]:
             if m.kind == "map":
                 ax = f"  x@0x{m.x_axis.address:06X}[{m.cols}] y@0x{m.y_axis.address:06X}[{m.rows}]"
@@ -674,7 +675,8 @@ def cmd_findmaps(args) -> int:
                 ax = f"  x@0x{m.x_axis.address:06X}[{m.cols}]"
             else:
                 ax = ""
-            print(f"  @0x{m.address:06X} {m.kind:5s} {m.dtype} {m.rows}x{m.cols}{ax}  {m.name}")
+            print(f"  s={m.score:.2f}  @0x{m.address:06X} {m.kind:5s} {m.dtype} "
+                  f"{m.rows}x{m.cols}{ax}  {m.name}")
     if args.json:
         ms.save_json(args.json)
         print(f"\nwrote {args.json}  ({len(ms.maps)} maps)")
