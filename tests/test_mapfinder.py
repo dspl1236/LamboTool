@@ -1,0 +1,72 @@
+"""
+Firmware-free tests for the single-image structural map finder
+(:mod:`lambotool.calib.mapfinder`): a synthetic cal bank holding a known 3D map
+(x-axis | y-axis | z-grid) and a 2D curve (x-axis | data) is recovered with the
+right geometry and axes, and the non-monotonic data is not mistaken for axes.
+"""
+
+from __future__ import annotations
+
+import struct
+
+import pytest
+
+from lambotool.calib.image import CAL_BASE, DEVICE_SIZE, EngineImage
+from lambotool.calib.mapfinder import find_axes, find_maps
+
+
+def _u16(buf: bytearray, off: int, values) -> None:
+    for i, v in enumerate(values):
+        struct.pack_into(">H", buf, off + i * 2, v & 0xFFFF)
+
+
+def _image() -> EngineImage:
+    buf = bytearray(b"\xff" * DEVICE_SIZE)
+    # 3D map: x-axis(8) | y-axis(6) | z-grid(6x8=48). z is non-monotonic and its
+    # first value drops below the y-axis so the increasing run breaks cleanly.
+    _u16(buf, CAL_BASE + 0x1000, [100, 200, 300, 400, 500, 600, 700, 800])
+    _u16(buf, CAL_BASE + 0x1010, [10, 20, 30, 40, 50, 60])
+    _u16(buf, CAL_BASE + 0x101C, [5, 8] * 24)
+    # 2D curve: x-axis(7) | data(7). data[0] < x-axis[-1] so the run breaks.
+    _u16(buf, CAL_BASE + 0x2000, [1, 2, 3, 4, 5, 6, 7])
+    _u16(buf, CAL_BASE + 0x200E, [6, 2, 6, 2, 6, 2, 6])
+    return EngineImage(data=bytes(buf), source="mem", device_size=len(buf))
+
+
+def test_find_axes():
+    img = _image()
+    by = {a.address: a for a in find_axes(img.data, img.cal_base, img.cal_end)}
+    assert by[CAL_BASE + 0x1000].count == 8
+    assert by[CAL_BASE + 0x1010].count == 6
+    assert by[CAL_BASE + 0x2000].count == 7
+    assert CAL_BASE + 0x101C not in by        # non-monotonic z is not an axis
+    assert CAL_BASE + 0x200E not in by        # non-monotonic curve data is not an axis
+
+
+def test_find_3d_map_and_2d_curve():
+    ms, _axes = find_maps(_image())
+    maps = {m.address: m for m in ms.maps}
+    z = maps[CAL_BASE + 0x101C]
+    assert z.kind == "map" and z.rows == 6 and z.cols == 8
+    assert z.x_axis.address == CAL_BASE + 0x1000 and z.x_axis.count == 8
+    assert z.y_axis.address == CAL_BASE + 0x1010 and z.y_axis.count == 6
+    c = maps[CAL_BASE + 0x200E]
+    assert c.kind == "curve" and c.rows == 1 and c.cols == 7
+    assert c.x_axis.address == CAL_BASE + 0x2000 and c.y_axis is None
+    # no double-count: the consumed y-axis did not also spawn a curve over z
+    assert sum(1 for m in ms.maps if m.kind == "map") == 1
+    assert sum(1 for m in ms.maps if m.kind == "curve") == 1
+
+
+def test_recovered_map_reads_back():
+    img = _image()
+    ms, _ = find_maps(img)
+    z = next(m for m in ms.maps if m.kind == "map")
+    grid = z.read(img.data)
+    assert len(grid) == 6 and len(grid[0]) == 8
+    assert grid[0][0] == 5 and grid[0][1] == 8        # z pattern [5,8,5,8,...]
+
+
+def test_rejects_bad_dtype():
+    with pytest.raises(ValueError):
+        find_maps(_image(), data_dtype="nope")
