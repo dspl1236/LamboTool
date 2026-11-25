@@ -83,7 +83,7 @@ lambotool-gui
 python -m lambotool.gui
 ```
 
-It has two tabs, both offline and read-only:
+It has three tabs, all offline:
 
 - **Identify / Extract** — open one `.sgo`, read its identification (part
   number, platform, module class, device size, block roles/addresses, MCU and
@@ -95,6 +95,13 @@ It has two tabs, both offline and read-only:
   variants, versions and (for the engine) MCU, flash geometry and build labels.
   Scanning runs on a worker thread with a progress bar, so the window stays
   responsive over a full corpus.
+- **Calibration** — open a device image (`.bin` or `.sgo`) and a map-definition
+  JSON (produced by `lambotool diff` or `lambotool a2l`), pick a map to see its
+  values as an editable grid with a value heatmap, edit cells in physical units,
+  *Apply* the change into a working copy of the image and *Save* the edited
+  `.bin`. Edits round-trip through `lambotool.calib.mapdef`; the tab is honest
+  that this ECU's checksum is a programming-time CRC, so there is no in-image
+  checksum word to correct.
 
 Firmware paths are chosen at runtime; the GUI bundles no corpus and writes
 nothing except the `.bin` / `.json` files you name. Tkinter ships with Python,
@@ -332,7 +339,8 @@ used to verify the blocks being written during flashing, **not** a boot-time
 checksum stored over a fixed region. This is exactly why `checksum --scan` finds
 no stored CRC word over any fixed code/cal region: there isn't one to find. (It
 also shows the ECU maps flash at `0x0` — internal code pointers equal file
-offsets — so the `VIRT_BASE = 0x400000` guess in `image.py` does not hold here.)
+offsets — so `image.py` sets `VIRT_BASE = 0` and `to_phys` / `to_virt` are the
+identity here; the VAG MED9.1 `0x400000` does not apply.)
 
 ## Firmware / data policy
 
@@ -355,8 +363,8 @@ plain XOR-FF decode and device-accurate assembly are its own. See
 The Phase-2 calibration code (`lambotool/calib/`) is LamboTool's own. MED9Tool
 was consulted only as a *reference* for MED9.1 / MPC5554 conventions (flash
 layout, ERCOSEK markers, the Bosch CRC32 polynomial, the signature-scan
-methodology); **no MED9Tool source is copied.** A later Book-E analyzer slice
-will use Capstone (BSD) as an optional extra — the core stays pure-stdlib.
+methodology); **no MED9Tool source is copied.** The Book-E analyzer uses
+Capstone (BSD) as an optional `[analyze]` extra — the core stays pure-stdlib.
 
 ## Roadmap
 
@@ -365,7 +373,11 @@ will use Capstone (BSD) as an optional extra — the core stays pure-stdlib.
   CRC-32 + sum primitives and a checksum compute/verify/apply framework with a
   stored-checksum locator, and a Book-E code-bank analyzer (CRC-table / xref /
   pointer-table detection, optional Capstone disassembly) — which pins the ECU's
-  CRC as a programming-time zlib CRC-32 (not a stored in-image checksum). Next:
-  Funktionsrahmen-based map labelling and a GUI map editor.
+  CRC as a programming-time zlib CRC-32 (not a stored in-image checksum). Also
+  done: A2L/DAMOS import, ODX-F flash reader, TriCore/AURIX image support, MED9
+  BCB container reader, platform fingerprinting, Funktionsrahmen map labelling,
+  and a **GUI map editor** (open image + defs, edit values on a heatmap grid,
+  write back a `.bin`). Remaining deep-decode follow-ups are proprietary-crypto
+  (BCB Type1 decompression, ODX payload decrypt, TriCore signed/HSM flash).
 - **Phase 3 (not started)** — on-car read/flash + SecurityAccess key recovery
   (bench only; this is a running engine — brick risk).
