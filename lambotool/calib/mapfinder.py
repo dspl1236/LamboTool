@@ -22,10 +22,11 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass, field
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from .image import EngineImage
 from .mapdef import DTYPES, Axis, MapDef, MapSet, dtype_fmt, dtype_size
+from .scaling import ScaleGuess, guess_axis
 
 AXIS_DTYPES = ("u16", "s16", "u8")
 DEFAULT_MIN_AXIS = 6
@@ -39,6 +40,7 @@ class AxisCand:
     dtype: str
     count: int
     values: List[int] = field(default_factory=list)
+    guess: Optional[ScaleGuess] = None      # heuristic quantity / unit / scaling
 
     @property
     def byte_len(self) -> int:
@@ -55,9 +57,11 @@ def _is_fill(values: List[int], dtype: str) -> bool:
 def find_axes(data: bytes, start: int, end: int, *,
               dtypes: Tuple[str, ...] = AXIS_DTYPES,
               min_len: int = DEFAULT_MIN_AXIS,
-              max_len: int = DEFAULT_MAX_AXIS) -> List[AxisCand]:
+              max_len: int = DEFAULT_MAX_AXIS,
+              scale: bool = True) -> List[AxisCand]:
     """Return non-overlapping strictly-increasing runs (breakpoint-axis shaped),
-    longest-first-greedy across all element types and alignments."""
+    longest-first-greedy across element types. With ``scale`` each kept run gets
+    a heuristic quantity/unit/scaling guess (:func:`lambotool.calib.scaling.guess_axis`)."""
     cands: List[AxisCand] = []
     for dtype in dtypes:
         size = dtype_size(dtype)
@@ -74,7 +78,15 @@ def find_axes(data: bytes, start: int, end: int, *,
         i = 0
         while i < n - 1:
             j = i
+            min_step = None
             while j + 1 < n and arr[j + 1] > arr[j]:
+                step = arr[j + 1] - arr[j]
+                # An anomalous jump ends the run — this is where a mis-read
+                # signed axis (e.g. a sub-zero temp read as a huge u16) or a fill
+                # boundary would otherwise bridge into an adjacent region.
+                if min_step is not None and step > 32 * min_step and step > 2000:
+                    break
+                min_step = step if min_step is None else min(min_step, step)
                 j += 1
             run = j - i + 1
             if min_len <= run <= max_len:
@@ -89,7 +101,11 @@ def find_axes(data: bytes, start: int, end: int, *,
         if any(not (a1 <= k.address or k.address + k.byte_len <= a0) for k in kept):
             continue
         kept.append(c)
-    return sorted(kept, key=lambda c: c.address)
+    kept.sort(key=lambda c: c.address)
+    if scale:
+        for c in kept:
+            c.guess = guess_axis(c.values, c.dtype)
+    return kept
 
 
 def _populated(data: bytes, addr: int, length: int) -> bool:
@@ -97,8 +113,20 @@ def _populated(data: bytes, addr: int, length: int) -> bool:
     return any(b != 0xFF for b in data[addr:addr + length])
 
 
-def _axis(cand: AxisCand, name: str) -> Axis:
-    return Axis(name=name, address=cand.address, count=cand.count, dtype=cand.dtype)
+def _axis(cand: AxisCand, role: str) -> Axis:
+    g = cand.guess
+    if g is not None and g.applies:
+        return Axis(name=g.quantity or role, address=cand.address, count=cand.count,
+                    dtype=cand.dtype, factor=g.factor, offset=g.offset, unit=g.unit)
+    return Axis(name=role, address=cand.address, count=cand.count, dtype=cand.dtype)
+
+
+def _table_name(prefix: str, addr: int, *cands: AxisCand) -> str:
+    """Name a table after the quantities of its (confidently-guessed) axes."""
+    quals = [c.guess.quantity for c in cands
+             if c.guess is not None and c.guess.applies and c.guess.quantity]
+    tag = "_".join(quals)
+    return f"{prefix}_{tag}_{addr:06X}" if tag else f"{prefix}_{addr:06X}"
 
 
 def find_tables(data: bytes, axes: List[AxisCand], end: int, *,
@@ -119,7 +147,7 @@ def find_tables(data: bytes, axes: List[AxisCand], end: int, *,
             zlen = cells * ds
             if cells <= MAX_CELLS and zaddr + zlen <= end and _populated(data, zaddr, zlen):
                 maps.append(MapDef(
-                    name=f"map_{zaddr:06X}", address=zaddr, kind="map",
+                    name=_table_name("map", zaddr, a, b), address=zaddr, kind="map",
                     dtype=data_dtype, rows=b.count, cols=a.count,
                     x_axis=_axis(a, "x"), y_axis=_axis(b, "y"), source="structural",
                     note=f"axis-anchored 3D: x@0x{a.address:06X}[{a.count}] "
@@ -130,7 +158,7 @@ def find_tables(data: bytes, axes: List[AxisCand], end: int, *,
         zlen = a.count * ds
         if zaddr + zlen <= end and _populated(data, zaddr, zlen) and zaddr not in by_addr:
             maps.append(MapDef(
-                name=f"curve_{zaddr:06X}", address=zaddr, kind="curve",
+                name=_table_name("curve", zaddr, a), address=zaddr, kind="curve",
                 dtype=data_dtype, rows=1, cols=a.count, x_axis=_axis(a, "x"),
                 source="structural",
                 note=f"axis-anchored 2D: x@0x{a.address:06X}[{a.count}] (heuristic)"))
@@ -139,18 +167,22 @@ def find_tables(data: bytes, axes: List[AxisCand], end: int, *,
 
 def find_maps(image: EngineImage, *, data_dtype: str = "u16",
               min_axis: int = DEFAULT_MIN_AXIS,
-              max_axis: int = DEFAULT_MAX_AXIS) -> Tuple[MapSet, List[AxisCand]]:
-    """Find candidate 2D/3D maps in one image's calibration bank. Returns the
-    :class:`MapSet` of candidates and the axis candidates behind them."""
+              max_axis: int = DEFAULT_MAX_AXIS,
+              scale: bool = True) -> Tuple[MapSet, List[AxisCand]]:
+    """Find candidate 2D/3D maps in one image's calibration bank. With ``scale``,
+    each axis gets a heuristic quantity/unit/scaling guess and tables are named
+    after their axes. Returns the :class:`MapSet` and the axis candidates."""
     if data_dtype not in DTYPES:
         raise ValueError(f"unknown data dtype {data_dtype!r}")
     start, end = image.cal_base, image.cal_end
-    axes = find_axes(image.data, start, end, min_len=min_axis, max_len=max_axis)
+    axes = find_axes(image.data, start, end, min_len=min_axis, max_len=max_axis,
+                     scale=scale)
     maps = find_tables(image.data, axes, end, data_dtype=data_dtype)
     n2d = sum(1 for m in maps if m.kind == "curve")
     n3d = sum(1 for m in maps if m.kind == "map")
+    scaled = sum(1 for a in axes if a.guess is not None and a.guess.applies)
     ms = MapSet(image_size=image.device_size,
-                note=f"structural map finder: {len(axes)} axis candidate(s), "
-                     f"{n2d} 2D + {n3d} 3D table(s)")
+                note=f"structural map finder: {len(axes)} axis candidate(s) "
+                     f"({scaled} scaled), {n2d} 2D + {n3d} 3D table(s)")
     ms.maps = maps
     return ms, axes
