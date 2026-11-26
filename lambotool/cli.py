@@ -768,6 +768,18 @@ def cmd_flash(args) -> int:
     from .flash.simecu import SimEcu
     from .flash.transport import SimTransport
     algo = XorMaskKey(b"\xA5")                       # illustrative sim key only
+    if getattr(args, "sa2", None):
+        from .flash.sa2 import Sa2Error, Sa2Key, script_from_hex
+        spec = args.sa2
+        try:
+            if spec.startswith("@"):
+                spec = Path(spec[1:]).read_text(encoding="utf-8")
+            algo = Sa2Key(script_from_hex(spec))
+            print(f"(using a real SA2 script, {len(algo.script)} bytes, for the "
+                  "simulated unlock)")
+        except (Sa2Error, OSError) as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
     client = UdsClient(SimTransport(SimEcu(algorithm=algo, level=args.level)))
     print("\nSimulated run (in-process ECU, nothing leaves the process):")
     try:
@@ -779,6 +791,60 @@ def cmd_flash(args) -> int:
         print(f"  [{'ok' if r.ok else 'FAIL'}] {r.name}"
               + (f"  ({r.detail})" if r.detail else ""))
     print(f"\n{safety.status()}")
+    return 0
+
+
+def cmd_seedkey(args) -> int:
+    from .flash.sa2 import (
+        SELF_TEST_VECTORS,
+        Sa2Error,
+        Sa2Key,
+        disassemble,
+        run_sa2,
+        script_from_hex,
+    )
+
+    if args.self_test:
+        ok = True
+        for name, scr, seed, exp in SELF_TEST_VECTORS:
+            got = run_sa2(scr, seed)
+            ok = ok and got == exp
+            print(f"  {name}: seed=0x{seed:08X} -> 0x{got:08X} "
+                  f"expect 0x{exp:08X}  {'OK' if got == exp else 'FAIL'}")
+        print("SA2 VM self-test:", "OK" if ok else "FAILED")
+        return 0 if ok else 1
+
+    if not args.sa2:
+        print("ERROR: give an SA2 script with --sa2 <hex|@file> "
+              "(or use --self-test)", file=sys.stderr)
+        return 1
+
+    spec = args.sa2
+    try:
+        if spec.startswith("@"):
+            spec = Path(spec[1:]).read_text(encoding="utf-8")
+        script = script_from_hex(spec)
+        algo = Sa2Key(script)
+    except (Sa2Error, OSError) as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+    if args.seed is None or args.disasm:
+        print(f"SA2 script ({len(script)} bytes): {script.hex()}")
+        for op in disassemble(script):
+            print(f"  {op.ip:3d}: {op.mnemonic:4s} {op.text}")
+
+    if args.seed is not None:
+        seed = args.seed & 0xFFFFFFFF
+        try:
+            key = algo.compute_key(seed.to_bytes(4, "big"), args.level)
+        except Sa2Error as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
+        print(f"seed 0x{seed:08X} -> key 0x{int.from_bytes(key, 'big'):08X}")
+
+    print("\nSA2 is VAG session-unlock auth only (it signs nothing); it applies "
+          "to a unit whose container carries an SA2 script. 470909049 is not SA2.")
     return 0
 
 
@@ -1015,6 +1081,23 @@ def main() -> int:
                    help="TransferData block size (default 0x400)")
     s.add_argument("--level", type=lambda x: int(x, 0), default=1,
                    help="SecurityAccess level (default 1)")
+    s.add_argument("--sa2", metavar="HEX|@FILE",
+                   help="use a real VAG SA2 seed->key script for the simulated "
+                        "unlock (default: illustrative XOR key)")
+
+    s = sub.add_parser("seedkey", help="Compute a VAG SA2 SecurityAccess key from "
+                                       "a 0x27 seed (session-unlock auth only)")
+    s.add_argument("--sa2", metavar="HEX|@FILE",
+                   help="SA2 script as hex, or @path to a file of hex (from a "
+                        "unit's ODX/FRF SECURITY-METHOD=SA2 element)")
+    s.add_argument("--seed", type=lambda x: int(x, 0), metavar="0xSEED",
+                   help="4-byte seed (hex) to turn into the unlock key")
+    s.add_argument("--level", type=lambda x: int(x, 0), default=1,
+                   help="SecurityAccess level (for display; default 1)")
+    s.add_argument("--disasm", action="store_true",
+                   help="print the SA2 disassembly even when --seed is given")
+    s.add_argument("--self-test", dest="self_test", action="store_true",
+                   help="run the public SA2 reference vectors and exit")
 
     s = sub.add_parser("label", help="Suggest / apply Funktionsrahmen labels on "
                                      "discovered maps")
@@ -1050,6 +1133,7 @@ def main() -> int:
         "tricore": cmd_tricore,
         "med9": cmd_med9,
         "flash": cmd_flash,
+        "seedkey": cmd_seedkey,
         "label": cmd_label,
     }[args.command](args)
 

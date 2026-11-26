@@ -17,6 +17,7 @@ simulated ECU (:mod:`lambotool.flash.simecu`). See ``docs/phase3_flashing.md``.
 from __future__ import annotations
 
 from . import isotp, safety
+from .sa2 import Sa2Error, Sa2Key, run_sa2
 from .securityaccess import (
     SeedKeyError,
     UnknownSeedKey,
@@ -38,12 +39,15 @@ __all__ = [
     "FlashStep",
     "NegativeResponse",
     "NoResponse",
+    "Sa2Error",
+    "Sa2Key",
     "SeedKeyError",
     "SimTransport",
     "Transport",
     "UdsClient",
     "UnknownSeedKey",
     "algorithm_for",
+    "run_sa2",
     "build_flash_plan",
     "execute_plan",
     "isotp",
