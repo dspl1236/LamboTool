@@ -24,7 +24,9 @@ no truncation and no dropped blocks.
 
 > **Offline & read-only.** Phase 1 reads + catalogs flashdaten; Phase 2 (in
 > progress) adds offline **calibration** analysis — differential map discovery
-> and map definitions. No on-car read/flash and no SecurityAccess (Phase 3).
+> and map definitions. No on-car read/flash (Phase 3 is simulated/offline only);
+> SecurityAccess key computation, where available, is offline session-unlock auth
+> that signs nothing.
 
 ## Install
 
@@ -485,7 +487,11 @@ Capstone (BSD) as an optional `[analyze]` extra — the core stays pure-stdlib.
   writes aren't compiled in, no hardware transport ships, and a real write also
   needs explicit arming. It runs as an inspectable dry-run plan or against an
   in-process simulated ECU (`lambotool flash status|plan|sim`). SecurityAccess for
-  `470909049` is marked unknown (no fabricated keys); nothing forges or bypasses a
-  signature. On-car read/flash and real key recovery stay future work and
-  bench-only — a running engine is a brick risk. See
-  [`docs/phase3_flashing.md`](docs/phase3_flashing.md).
+  `470909049` is marked unknown (no fabricated keys). For VAG-platform units whose
+  container carries an **SA2** script, `lambotool seedkey` computes the real 0x27
+  session-unlock key from that script (`lambotool/flash/sa2.py`) — session
+  authentication only, it signs nothing and `470909049` is not SA2. Nothing forges
+  or bypasses a signature. On-car read/flash and real key recovery stay future work
+  and bench-only — a running engine is a brick risk. See
+  [`docs/phase3_flashing.md`](docs/phase3_flashing.md) and
+  [`docs/sa2_seedkey.md`](docs/sa2_seedkey.md).

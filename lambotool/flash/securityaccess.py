@@ -10,11 +10,22 @@ returns :class:`UnknownSeedKey` for it, which refuses rather than inventing a
 key. The small, clearly-illustrative example algorithms here (not any real
 ECU's) exist only so the simulated ECU and the tests have a seed/key pair to
 exercise the protocol flow.
+
+For VAG-platform units whose flash container carries an ``SA2`` script
+(``SECURITY-METHOD=SA2``) — Bosch/Continental ECUs, and the VAG-platform modules
+of Lamborghini's own cars (Urus/MLB, shared gateways/TCUs) — :class:`Sa2Key`
+(:mod:`lambotool.flash.sa2`) computes a *real* key from that script. It is never
+registered for an ECU automatically (the caller supplies the script), and it does
+**not** apply to ``470909049`` (a Marelli PowerPC unit, not SA2). An SA2 key is
+session-unlock authentication only; it signs nothing. ``REGISTRY`` stays empty of
+real ECUs, so :func:`algorithm_for` still returns :class:`UnknownSeedKey`.
 """
 
 from __future__ import annotations
 
 from typing import Dict, Protocol, runtime_checkable
+
+from .sa2 import Sa2Error, Sa2Key, run_sa2  # noqa: F401  (re-exported)
 
 
 class SeedKeyError(RuntimeError):
