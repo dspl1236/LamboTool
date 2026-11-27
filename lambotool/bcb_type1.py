@@ -6,12 +6,12 @@ inside SGO ``format 0x11`` blocks (MED9, ME7, MED17/EDC17, EDC15 and gearbox
 control units). It turns a BCB payload back into the plain flash bytes of its
 address range.
 
-This is pure **decode**: run-length coding under a short repeating XOR text
-mask, checksum-verified. There is **no key material and no signature** — the
-region is larger than the stored payload, so the size change is compression,
-not encryption. No encoder is provided: writing a BCB block was out of scope
-(the grammar in ``docs/bcb_type1_format.md`` is enough to, but nothing here
-does, and nothing re-signs or bypasses any signature check).
+This is run-length coding under a short repeating XOR text mask, checksum-
+verified. There is **no key material and no signature** — the region is larger
+than the stored payload, so the size change is compression, not encryption.
+:func:`decode_payload` reads it; :func:`encode_payload` is the clean-room inverse
+— re-compress edited flash to a valid payload whose 24-bit byte-sum checksum is
+corrected to match. Nothing here re-signs or bypasses any signature check.
 
 Provenance
 ----------
@@ -242,3 +242,60 @@ def decode_payload(payload: bytes, *, checksum: Optional[int] = None,
             pass
     raise BcbError("no mask fits (masks derived from the data failed too). "
                    + "; ".join(errors))
+
+
+def encode_payload(data: bytes, mask: bytes, *, min_fill: int = 4) -> bytes:
+    """Encode plain flash bytes into a BCB Type1 payload — the clean-room inverse
+    of :func:`decode_payload`.
+
+    Produces a payload that begins ``1A 01`` and is masked with ``mask`` (the
+    same repeating-XOR scheme ``decode`` removes), so that
+    ``decode_payload(encode_payload(data, m), mask=m).data == data`` for any
+    ``data``/``mask``. The 24-bit checksum written into the stream trailer — the
+    value a caller also writes into the container ``[CHECKSUM]`` — is
+    ``sum(data) & 0xFFFFFF`` (confirmed against real MED9.1 blocks).
+
+    The tokeniser is greedy: a run of ``min_fill`` or more equal bytes becomes a
+    fill token, everything else accumulates into literal tokens (both split at
+    the 14-bit count limit ``0x3FFF``). It need not reproduce Bosch's exact
+    compression — any valid tokenisation decodes to the same bytes — only a valid,
+    correctly-checksummed container. No signature is written or touched.
+    """
+    if not mask:
+        raise BcbError("encode_payload needs a non-empty mask")
+    tokens = bytearray()
+    lit = bytearray()
+
+    def flush_lit() -> None:
+        j = 0
+        while j < len(lit):
+            c = min(len(lit) - j, 0x3FFF)
+            tokens.extend(c.to_bytes(2, "big"))        # kind 0 (literal), count c
+            tokens.extend(lit[j:j + c])
+            j += c
+        lit.clear()
+
+    n = len(data)
+    i = 0
+    while i < n:
+        b = data[i]
+        j = i + 1
+        while j < n and data[j] == b:
+            j += 1
+        run = j - i
+        if run >= min_fill:
+            flush_lit()
+            while run > 0:
+                c = min(run, 0x3FFF)
+                tokens.extend((0x4000 | c).to_bytes(2, "big"))   # kind 1 (fill)
+                tokens.append(b)
+                run -= c
+            i = j
+        else:
+            lit.extend(data[i:j])
+            i = j
+    flush_lit()
+    tokens.extend((0xC000).to_bytes(2, "big"))         # kind 3 (end), count 0
+    tokens.extend((sum(data) & 0xFFFFFF).to_bytes(3, "big"))
+    plain = PAYLOAD_MAGIC + bytes(tokens)
+    return unmask(plain, mask)                          # XOR is symmetric → masks

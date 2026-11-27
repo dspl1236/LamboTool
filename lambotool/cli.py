@@ -541,6 +541,71 @@ def cmd_tricore(args) -> int:
     return 0
 
 
+def _med9_reencode(args, sgo) -> int:
+    """`med9 --reencode EDITED_BIN`: rebuild each BCB block from an edited device
+    image with a corrected [CHECKSUM]. Writes corrected blocks (XOR-FF'd, as stored
+    in the SGO) to -d DIR and reports the SGO descriptor CRC. Clean-room, forge-free."""
+    from .bcb import (
+        decompress,
+        decompress_sgo,
+        encode_bcb,
+        parse_bcb,
+        sgo_block_cksum,
+    )
+
+    try:
+        edited = Path(args.reencode).read_bytes()
+    except OSError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+    forced_mask = None
+    if args.mask:
+        forced_mask = (bytes.fromhex(args.mask[4:]) if args.mask.startswith("hex:")
+                       else args.mask.encode("latin-1"))
+    outcomes = decompress_sgo(sgo, mask=forced_mask)
+
+    outdir = Path(args.outdir) if args.outdir else None
+    if outdir is not None:
+        outdir.mkdir(parents=True, exist_ok=True)
+    stem = Path(args.file).stem
+
+    print(f"File:         {Path(args.file).name}")
+    print(f"Edited image: {Path(args.reencode).name}  ({len(edited):,} bytes)")
+    print("Re-encode (corrected BCB [CHECKSUM]; SGO descriptor CRC reported):")
+    failed = 0
+    for o in outcomes:
+        if not o.ok or o.block is None:
+            continue
+        blk, mask = o.block, o.result.mask
+        a, b = blk.start_address, blk.end_address
+        seg = edited[a:b + 1]
+        if len(seg) != blk.region_size:
+            failed += 1
+            print(f"  [{o.index}] 0x{a:06X}..0x{b:06X}  SKIP: edited image has "
+                  f"{len(seg):#x} bytes here, block needs {blk.region_size:#x}")
+            continue
+        new_block = encode_bcb(blk, seg, mask)
+        try:
+            ok = decompress(parse_bcb(new_block)).data == seg
+        except Exception:
+            ok = False
+        failed += 0 if ok else 1
+        new_cks = sum(seg) & 0xFFFFFF
+        changed = "" if f"{new_cks:06X}" == (blk.checksum or "").upper() else "  (changed)"
+        print(f"  [{o.index}] 0x{a:06X}..0x{b:06X}  [CHECKSUM] {blk.checksum or '-'} "
+              f"-> {new_cks:06X}{changed}  SGO-CRC {sgo_block_cksum(seg):04X}  "
+              f"verify {'OK' if ok else 'FAIL'}")
+        if outdir is not None:
+            tgt = outdir / f"{stem}_b{o.index}_{a:06X}.blk"
+            tgt.write_bytes(new_block)
+            print(f"        -> {tgt}")
+    print("\nCorrected, re-compressed BCB blocks (XOR-FF'd, as stored in an SGO). Full "
+          "SGO container re-pack (top-level checksum) is future work; for bench flashing "
+          "the edited plaintext image needs no correction (no in-flash checksum found).")
+    return 1 if failed else 0
+
+
 def cmd_med9(args) -> int:
     from .bcb import (
         SGO_BLOCK_FORMAT_BCB,
@@ -560,6 +625,9 @@ def cmd_med9(args) -> int:
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
+
+    if getattr(args, "reencode", None):
+        return _med9_reencode(args, s)
 
     forced_mask = None
     if args.mask:
@@ -1066,6 +1134,10 @@ def main() -> int:
     s.add_argument("--mask",
                    help="force the XOR mask: ASCII text or hex:AABB.. "
                         "(default: auto — known masks, then derive)")
+    s.add_argument("--reencode", metavar="EDITED_BIN",
+                   help="re-encode blocks from an edited device image (the --image "
+                        "output, edited): corrects each BCB [CHECKSUM], self-verifies, "
+                        "writes corrected blocks to -d DIR, reports the SGO CRC")
 
     s = sub.add_parser("flash", help="Phase 3 scaffolding: UDS reflash plan / "
                                      "simulated run (flashing is DISABLED)")
