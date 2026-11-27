@@ -234,3 +234,65 @@ def scan_stored(data: bytes, regions: Sequence[ChecksumRegion],
             if v in le:
                 hits.append(ScanHit(r.name, a, v, le[v], "LE"))
     return hits
+
+
+# ── CRC-32 forcing (restore a block's CRC-32 to a target by patching bytes) ───
+
+def _gf2_solve(cols: Sequence[int], rhs: int) -> int:
+    """Solve, over GF(2), for the subset of ``cols`` (32-bit vectors) whose XOR is
+    ``rhs``. Returns a bitmask over ``cols`` (bit ``i`` set => include ``cols[i]``);
+    raises :class:`ValueError` if ``rhs`` is not in their span."""
+    piv: Dict[int, Tuple[int, int]] = {}
+    for i, vec in enumerate(cols):
+        v, m = vec, 1 << i
+        while v:
+            hb = v.bit_length() - 1
+            if hb in piv:
+                pv, pm = piv[hb]
+                v ^= pv
+                m ^= pm
+            else:
+                piv[hb] = (v, m)
+                break
+    r, x = rhs, 0
+    while r:
+        hb = r.bit_length() - 1
+        if hb not in piv:
+            raise ValueError("CRC target not reachable from these fixup bytes")
+        pv, pm = piv[hb]
+        r ^= pv
+        x ^= pm
+    return x
+
+
+def force_crc32(data: bytes, offset: int, target: int, *, nbytes: int = 4) -> bytes:
+    """Return a copy of ``data`` with the ``nbytes`` bytes at ``offset`` patched so
+    that ``zlib.crc32`` of the whole buffer equals ``target`` (a 32-bit value).
+
+    CRC-32 is affine over GF(2): changing a fixed set of message bits moves the
+    output by an invertible linear map. This builds that 32-bit map for the chosen
+    fixup window and solves it, so four bytes (32 unknowns) are enough for a 32-bit
+    CRC. Used to restore a MED17/EDC17 block's **canonical** CRC-32 after a
+    calibration edit — the generator reserves fixup bytes in each block's trailer
+    for exactly this. The solver and the affine model are standard, re-derived
+    here (no OEM / third-party code)."""
+    import zlib
+    if nbytes < 4 or not 0 <= offset <= len(data) - nbytes:
+        raise ValueError("fixup window out of range (need >= 4 bytes in-bounds)")
+    buf = bytearray(data)
+    buf[offset:offset + nbytes] = b"\x00" * nbytes
+    base = zlib.crc32(buf) & 0xFFFFFFFF
+    f0 = zlib.crc32(bytes(len(buf))) & 0xFFFFFFFF
+    z = bytearray(len(buf))
+    cols = []
+    for bit in range(nbytes * 8):
+        bi, bj = divmod(bit, 8)
+        z[offset + bi] = 1 << bj
+        cols.append((zlib.crc32(z) & 0xFFFFFFFF) ^ f0)
+        z[offset + bi] = 0
+    x = _gf2_solve(cols, (target ^ base) & 0xFFFFFFFF)
+    for bit in range(nbytes * 8):
+        if x & (1 << bit):
+            bi, bj = divmod(bit, 8)
+            buf[offset + bi] |= (1 << bj)
+    return bytes(buf)

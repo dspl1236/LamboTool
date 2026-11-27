@@ -516,7 +516,7 @@ def _odx_decode(args, of) -> int:
     """`odx --decode`: decompress every BCB Type1 FLASHDATA block to plaintext
     TriCore flash (MED17/EDC17), verifying the container [CHECKSUM]. Optionally
     writes each block (-d DIR) and an assembled device image (--image)."""
-    from .odx import assemble_image, decode_blocks
+    from .odx import assemble_image, block_fw_checksum, decode_blocks
 
     mask = _odx_mask(args.mask)
     try:
@@ -549,9 +549,23 @@ def _odx_decode(args, of) -> int:
         except ValueError:
             ok = False
         failed += 0 if ok else 1
+        # independent cross-check: the ODX FW-CHECKSUM (CRC-32 low word) sits
+        # outside the BCB container, so matching it confirms a byte-perfect decode.
+        fw_stored = next((s.get("FW-CHECKSUM") for s in o.datablock.security
+                          if s.get("FW-CHECKSUM")), None)
+        fw_comp = block_fw_checksum(data)
+        if fw_stored:
+            try:
+                fw_ok = int(fw_stored, 16) == fw_comp
+            except ValueError:
+                fw_ok = False
+            failed += 0 if fw_ok else 1
+            fw_note = f"FW-CRC {fw_stored.upper()} {'OK' if fw_ok else '!= %04X' % fw_comp}"
+        else:
+            fw_note = f"FW-CRC {fw_comp:04X}"
         print(f"  {name:16s} 0x{blk.start_address:08X}..0x{blk.end_address:08X}  "
               f"{_fmt_size(len(data)):>9s}  mask={_safe_mask(o.result.mask)}  "
-              f"[CHECKSUM] {stored or '-'} {'OK' if ok else '!= %06X' % computed}")
+              f"[CHECKSUM] {stored or '-'} {'OK' if ok else '!= %06X' % computed}  {fw_note}")
         if outdir is not None:
             tgt = outdir / f"{name}_{blk.start_address:08X}.bin"
             tgt.write_bytes(data)
@@ -576,7 +590,14 @@ def _odx_reencode(args, of) -> int:
     """`odx --reencode EDITED_BIN`: rebuild each BCB block from an edited device
     image with a corrected container [CHECKSUM]. Writes corrected clear BCB blocks
     (as ODX-F stores them) to -d DIR. Clean-room, forge-free."""
-    from .odx import assemble_image, reencode_block
+    from .bcb import BcbError
+    from .odx import (
+        assemble_image,
+        block_crc32,
+        block_fw_checksum,
+        reencode_block,
+        reforce_block,
+    )
 
     try:
         edited = Path(args.reencode).read_bytes()
@@ -610,6 +631,14 @@ def _odx_reencode(args, of) -> int:
             print(f"  0x{blk.start_address:08X}..0x{blk.end_address:08X}  SKIP: edited "
                   f"image has {len(seg):#x} bytes here, block needs {blk.region_size:#x}")
             continue
+        reforced = ""
+        if getattr(args, "reforce", False):
+            target = block_crc32(o.result.data)          # original canonical CRC-32
+            try:
+                seg = reforce_block(seg, target)
+                reforced = f"  re-forced CRC32->{target:08X}"
+            except BcbError as e:
+                reforced = f"  re-force SKIP ({e})"
         new_block = reencode_block(blk, seg, m)
         try:
             from .bcb import decompress, parse_bcb
@@ -618,21 +647,24 @@ def _odx_reencode(args, of) -> int:
             ok = False
         failed += 0 if ok else 1
         new_cks = sum(seg) & 0xFFFFFF
+        fw = block_fw_checksum(seg)
         try:
             orig_cks = int(blk.checksum, 16) if blk.checksum else None
         except ValueError:
             orig_cks = None
         changed = "" if orig_cks == new_cks else "  (changed)"
         print(f"  0x{blk.start_address:08X}..0x{blk.end_address:08X}  [CHECKSUM] "
-              f"{blk.checksum or '-'} -> {new_cks:06X}{changed}  "
-              f"verify {'OK' if ok else 'FAIL'}")
+              f"{blk.checksum or '-'} -> {new_cks:06X}{changed}  FW-CRC {fw:04X}  "
+              f"verify {'OK' if ok else 'FAIL'}{reforced}")
         if outdir is not None:
             tgt = outdir / f"{stem}_{blk.start_address:08X}.bcb"
             tgt.write_bytes(new_block)
             print(f"        -> {tgt}")
-    print("\nCorrected, re-compressed BCB blocks (clear, as ODX-F stores them). The ECU's "
-          "internal TriCore checksum correction and full FRF container re-pack are future "
-          "work; no signature is written or touched.")
+    print("\nCorrected, re-compressed BCB blocks (clear, as ODX-F stores them). FW-CRC = the "
+          "CRC-32 low word the ECU's CheckMemory compares — recompute it for a UDS / OBD "
+          "reflash; --reforce instead restores each block's canonical full CRC-32 via its "
+          "trailer fixup bytes. No signature is written or touched; full FRF container "
+          "re-pack is future work.")
     return 1 if failed else 0
 
 
@@ -1383,6 +1415,9 @@ def main() -> int:
     s.add_argument("--reencode", metavar="EDITED_BIN",
                    help="re-encode BCB blocks from an edited device image (the --image "
                         "output, edited): corrects each container [CHECKSUM], self-verifies")
+    s.add_argument("--reforce", action="store_true",
+                   help="with --reencode: restore each block's canonical full CRC-32 by "
+                        "patching its trailer fixup bytes (the MED17/EDC17 internal checksum)")
     s.add_argument("--mask",
                    help="force the BCB XOR mask: ASCII text or hex:AABB.. "
                         "(default: auto — known masks, then derive)")

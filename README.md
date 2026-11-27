@@ -197,8 +197,16 @@ signature written or touched:
 lambotool odx FL_4G0906014___0013.odx --reencode out.edited.bin -d blocks/
 ```
 
-The ECU-internal TriCore checksum (the runtime CRC a bench / OBD flash must also
-correct) and a full FRF container re-pack are separate, later work.
+The **ECU-internal TriCore checksum** is handled too. RE'd on real TC1797: the
+bootloader CRC-32s the full block and compares only the low 16 bits — the ODX
+per-block `FW-CHECKSUM` = `crc32(block) & 0xFFFF`, the value its UDS CheckMemory
+checks. So `--decode` cross-checks it (an independent, byte-perfect-decode
+confirmation outside the BCB container) and `--reencode` reports the corrected
+`FW-CRC` to send at reflash. The blocks are also **CRC-forced** to a canonical
+full-32 target via trailer fixup bytes; **`--reencode --reforce`** restores that
+target after an edit by GF(2)-patching 4 trailer bytes (`force_crc32`), so the
+block's full CRC-32 — not just the low 16 — is back to stock. A full FRF
+container re-pack is still future work.
 
 On **other** Bosch containers (e.g. MG1 `9Y0907589`, method **2A**) the FLASHDATA
 is genuinely compressed **and** encrypted and the session is signed (`SA2` /

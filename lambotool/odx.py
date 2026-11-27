@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -353,3 +354,37 @@ def reencode_block(blk: BcbBlock, data: bytes, mask: bytes) -> bytes:
     :func:`lambotool.bcb.encode_bcb` with ``wrap=False`` (ODX-F stores the BCB
     container un-XOR'd). No signature is written or touched."""
     return encode_bcb(blk, data, mask, wrap=False)
+
+
+# ── ECU-internal checksum (MED17/EDC17 TriCore) ───────────────────────────────
+
+DEADBEEF = b"\xEF\xBE\xAD\xDE"      # the per-block end marker (0xDEADBEEF, little-endian)
+
+
+def block_fw_checksum(data: bytes) -> int:
+    """The MED17/EDC17 per-block **FW-CHECKSUM** — the low 16 bits of the standard
+    CRC-32 of the plaintext block. This is both the ODX ``FW-CHECKSUM`` and the
+    16-bit value the ECU's UDS CheckMemory compares (RE'd on real TC1797: the
+    bootloader CRCs the full block and checks only ``crc32 & 0xFFFF``). Recompute
+    it after a calibration edit for a UDS / OBD reflash."""
+    return zlib.crc32(data) & 0xFFFF
+
+
+def block_crc32(data: bytes) -> int:
+    """The full 32-bit CRC-32 of a block — the generator's *canonical* per-block
+    target (MED17/EDC17 blocks are CRC-forced to a fixed value via their trailer
+    fixup bytes). :func:`reforce_block` restores it after an edit."""
+    return zlib.crc32(data) & 0xFFFFFFFF
+
+
+def reforce_block(data: bytes, target_crc32: int, *, slot: int = 16) -> bytes:
+    """Restore a block's full CRC-32 to ``target_crc32`` by patching 4 fixup bytes
+    in its trailer — the MED17/EDC17 CRC-forcing slot, just before the ``0xDEADBEEF``
+    end marker (``slot`` = bytes from the end; default 16 puts the fixup at the start
+    of the 12-byte pre-marker field, leaving ``0xDEADBEEF`` untouched). Returns the
+    patched block. Raises :class:`~lambotool.bcb.BcbError` if the block carries no
+    ``0xDEADBEEF`` trailer (nothing safe to force)."""
+    from .calib.checksum import force_crc32
+    if len(data) < slot or data[-4:] != DEADBEEF:
+        raise BcbError("block has no 0xDEADBEEF trailer; refusing to re-force")
+    return force_crc32(data, len(data) - slot, target_crc32)
