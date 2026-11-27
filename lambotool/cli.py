@@ -1021,6 +1021,124 @@ def cmd_flash(args) -> int:
     return 0
 
 
+def cmd_forge(args) -> int:
+    import hashlib
+
+    from .forge import (
+        ForgeDisabled,
+        ForgeError,
+        extract_sha1_lax,
+        extract_sha1_strict,
+        forge_e3,
+        forge_status,
+        max_ff,
+        os2ip,
+        rsa_pub,
+        vag_block_hash,
+        verify_e3,
+    )
+
+    def _hx(s):
+        s = s.strip()
+        if s.startswith("@"):
+            return Path(s[1:]).read_bytes()
+        return bytes.fromhex(s.lower().replace("0x", "").replace(" ", ""))
+
+    def _mod(s):
+        s = s.strip()
+        if s.startswith("@"):
+            s = Path(s[1:]).read_text(encoding="utf-8")
+        return int(s.lower().replace("0x", "").replace(" ", "").replace("\n", ""), 16)
+
+    def _digest(require=True):
+        if args.digest:
+            d = _hx(args.digest)
+            if len(d) != 20:
+                raise ValueError(f"--digest must be a 20-byte SHA-1 (got {len(d)})")
+            return d
+        if args.block is not None and args.data:
+            data = Path(args.data).read_bytes()
+            return vag_block_hash(args.block, args.length or len(data), data)
+        if require:
+            raise ValueError("need --digest HEX, or --block N [--length L] --data FILE")
+        return None
+
+    if args.action == "status":
+        print(forge_status())
+        print(f"Max 0xFF padding bytes (RSA-1024 / SHA-1): {max_ff(128)}  — a "
+              "conformant verifier requires >= 8, so is NOT forgeable with e=3.")
+        print("The forge targets a NON-CONFORMANT e=3 verifier; whether a given ECU "
+              "bootloader is lax enough is unconfirmed — test a real signature oracle.")
+        return 0
+
+    if args.action == "verify":
+        if not args.modulus or not args.sig:
+            print("ERROR: `forge verify` needs --modulus and --sig", file=sys.stderr)
+            return 1
+        try:
+            n, sig, digest = _mod(args.modulus), _hx(args.sig), _digest(require=False)
+        except (ValueError, OSError) as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
+        em = rsa_pub(sig, n, 3)
+        lax, strict = extract_sha1_lax(em), extract_sha1_strict(em)
+        print(f"modulus:     {n.bit_length()}-bit, e=3")
+        print(f"sig^3 head:  {em[:16].hex()}")
+        print(f"embedded hash (lax parse):  {lax.hex() if lax else '-'}")
+        print(f"conformant parse:           {strict.hex() if strict else '- (non-conformant)'}")
+        if digest is not None:
+            print(f"lax verifier accepts:       {lax == digest}")
+            print(f"strict verifier accepts:    {strict == digest}")
+            return 0 if lax == digest else 1
+        return 0 if lax is not None else 1
+
+    if args.action == "self-test":
+        import secrets
+        n = (1 << 1023) | secrets.randbits(1022) | 1
+        digest = hashlib.sha1(b"lambotool forge self-test").digest()
+        try:
+            sig = forge_e3(digest, modulus=n, ff=args.ff, arm=args.arm)
+        except ForgeDisabled as e:
+            print(f"GATED: {e}\n{forge_status()}", file=sys.stderr)
+            return 1
+        cube = os2ip(sig) ** 3
+        print("Forged an e=3 signature against a random 1024-bit modulus:")
+        print(f"  lax verifier accepts:     {verify_e3(sig, n, digest)}")
+        print(f"  strict verifier rejects:  {not verify_e3(sig, n, digest, strict=True)}")
+        print(f"  s^3 < n (no wrap):        {cube < n}")
+        print(f"  block head:               {rsa_pub(sig, n)[:12].hex()}")
+        return 0
+
+    # sign
+    try:
+        n = _mod(args.modulus) if args.modulus else None
+        digest = _digest()
+    except (ValueError, OSError) as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    n_bytes = (n.bit_length() + 7) // 8 if n else 128
+    try:
+        sig = forge_e3(digest, modulus=n, n_bytes=n_bytes, ff=args.ff, arm=args.arm)
+    except ForgeDisabled as e:
+        print(f"GATED: {e}\n{forge_status()}", file=sys.stderr)
+        return 1
+    except ForgeError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    print(f"hash:     {digest.hex()}")
+    print(f"forged signature ({len(sig)} bytes, e=3):\n  {sig.hex()}")
+    if n is not None:
+        print(f"  lax verifier accepts: {verify_e3(sig, n, digest)}   "
+              f"strict: {verify_e3(sig, n, digest, strict=True)}")
+    if args.out:
+        Path(args.out).write_bytes(sig)
+        print(f"  -> {args.out}")
+    print("\nForged for a NON-CONFORMANT e=3 verifier, no private key used. A "
+          "conformant verifier rejects it; confirm on a real signature oracle "
+          "before relying on it. Re-sign only your own ECU (off-road / competition).")
+    return 0
+
+
 def cmd_seedkey(args) -> int:
     from .flash.sa2 import (
         SELF_TEST_VECTORS,
@@ -1330,6 +1448,28 @@ def main() -> int:
                    help="use a real VAG SA2 seed->key script for the simulated "
                         "unlock (default: illustrative XOR key)")
 
+    s = sub.add_parser("forge", help="Forge a VAG e=3 flash signature (GATED; only "
+                                     "a non-conformant verifier accepts it)")
+    s.add_argument("action", choices=["status", "verify", "sign", "self-test"],
+                   help="status: gate state + limits; verify: check a signature "
+                        "against a public modulus; sign: forge one (needs --arm); "
+                        "self-test: forge+verify against a random modulus")
+    s.add_argument("--modulus", metavar="HEX|@FILE",
+                   help="RSA public modulus in hex (e=3 assumed)")
+    s.add_argument("--sig", metavar="HEX|@FILE", help="signature to --verify")
+    s.add_argument("--digest", metavar="HEX", help="20-byte SHA-1 hash to sign/verify")
+    s.add_argument("--block", type=lambda x: int(x, 0), metavar="N",
+                   help="VAG block number (ODX SOURCE-START-ADDRESS) for the preimage")
+    s.add_argument("--length", type=lambda x: int(x, 0), default=0,
+                   help="UNCOMPRESSED-SIZE for the preimage (default: len of --data)")
+    s.add_argument("--data", metavar="FILE",
+                   help="plaintext block file for the preimage SHA1(block||len||data)")
+    s.add_argument("--ff", type=int, default=1,
+                   help="0xFF padding bytes in the forged block (default 1; max ~5)")
+    s.add_argument("--arm", action="store_true",
+                   help="required to actually forge, with the LAMBOTOOL_FORGE env latch")
+    s.add_argument("--out", "-o", help="write the forged signature (raw bytes) here")
+
     s = sub.add_parser("seedkey", help="Compute a VAG SA2 SecurityAccess key from "
                                        "a 0x27 seed (session-unlock auth only)")
     s.add_argument("--sa2", metavar="HEX|@FILE",
@@ -1378,6 +1518,7 @@ def main() -> int:
         "tricore": cmd_tricore,
         "med9": cmd_med9,
         "flash": cmd_flash,
+        "forge": cmd_forge,
         "seedkey": cmd_seedkey,
         "label": cmd_label,
     }[args.command](args)
