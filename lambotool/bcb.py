@@ -31,8 +31,10 @@ descriptor CRC), and :func:`assemble_med9_image` places the decoded blocks at
 their flash addresses so the result can be fed to the ``maps`` / ``diff`` /
 ``analyze`` tooling or the GUI calibration editor.
 
-Decode and analysis only: nothing here re-encodes, re-signs, or bypasses a
-signature check.
+Decode, analysis, and checksum-correct re-encode: :func:`encode_bcb` rebuilds a
+block from edited flash with a corrected ``[CHECKSUM]`` (via
+:func:`~lambotool.bcb_type1.encode_payload`), and :func:`sgo_block_cksum` is its
+SGO descriptor CRC. Nothing here re-signs or bypasses a signature check.
 """
 
 from __future__ import annotations
@@ -47,6 +49,7 @@ from .bcb_type1 import (
     BcbError,
     BcbResult,
     decode_payload,
+    encode_payload,
     mask_text,
 )
 
@@ -54,8 +57,8 @@ SGO_BLOCK_FORMAT_BCB = 0x11
 
 __all__ = [
     "BcbBlock", "BcbError", "BcbOutcome", "BcbResult", "KNOWN_MASKS",
-    "assemble_med9_image", "decompress", "decompress_sgo", "mask_text",
-    "parse_bcb", "xorff",
+    "assemble_med9_image", "decompress", "decompress_sgo", "encode_bcb",
+    "encode_payload", "mask_text", "parse_bcb", "sgo_block_cksum", "xorff",
 ]
 
 _SECTION_RE = re.compile(r"^\[([A-Z_]+)\]$")
@@ -86,6 +89,7 @@ class BcbBlock:
     end_address: int = 0
     payload: bytes = b""              # compressed binary (XOR-FF already removed)
     sections: Dict[str, str] = field(default_factory=dict)
+    header_raw: bytes = b""           # de-XOR'd ASCII header bytes (for re-encode)
 
     @property
     def region_size(self) -> int:
@@ -137,8 +141,42 @@ def parse_bcb(block_data: bytes, decoded: bool = False) -> BcbBlock:
         end_address=_hexint(sections.get("END_ADDRESS", "")),
         payload=x[he:],
         sections=sections,
+        header_raw=x[:he],
     )
     return blk
+
+
+def _patch_checksum(header: bytes, cksum: int) -> bytes:
+    """Return the BCB ASCII header with its ``[CHECKSUM]`` value set to ``cksum``
+    (6 hex digits) and every other byte unchanged. A header with no CHECKSUM
+    section is returned as is."""
+    m = re.search(rb"(\[CHECKSUM\]\r?\n)([0-9A-Fa-f]+)", header)
+    if not m:
+        return header
+    return header[:m.start(2)] + f"{cksum:06X}".encode("ascii") + header[m.end(2):]
+
+
+def sgo_block_cksum(data: bytes) -> int:
+    """The SGO descriptor's 2-byte block check for decoded ``data``: the low 16
+    bits of the standard (zlib) CRC-32 — what :func:`_check_descriptor` verifies."""
+    return zlib.crc32(data) & 0xFFFF
+
+
+def encode_bcb(blk: BcbBlock, data: bytes, mask: bytes) -> bytes:
+    """Rebuild a full XOR-FF'd MED9 SGO block from edited plain flash ``data``.
+
+    The original ASCII header is kept byte-for-byte except the ``[CHECKSUM]``
+    value, corrected to ``sum(data) & 0xFFFFFF``; ``data`` is re-compressed with
+    :func:`~lambotool.bcb_type1.encode_payload` under ``mask`` (pass the mask that
+    decoded the block — ``BcbResult.mask``); and the XOR-FF wrapper is re-applied.
+    ``parse_bcb(encode_bcb(blk, data, mask))`` round-trips and :func:`decompress`
+    of the result returns ``data``. Clean-room; no signature is written or touched
+    (the SGO descriptor's own 2-byte check for ``data`` is :func:`sgo_block_cksum`).
+    """
+    if not blk.header_raw:
+        raise BcbError("block has no stored header to rebuild from (parse it first)")
+    cksum = sum(data) & 0xFFFFFF
+    return xorff(_patch_checksum(blk.header_raw, cksum) + encode_payload(data, mask))
 
 
 def decompress(blk: BcbBlock, *, mask: Optional[bytes] = None,

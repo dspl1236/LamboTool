@@ -235,10 +235,19 @@ and no signature**. The decode is accepted only if the stream's 24-bit checksum,
 the container `[CHECKSUM]` and the declared span all agree, and the SGO
 descriptor CRC-32 is cross-checked independently. It was verified on every one of
 the 9,948 `format 0x11` blocks across the 2020 VAG flash trees (see
-[`docs/bcb_type1_format.md`](docs/bcb_type1_format.md)). Decode/analysis only —
-nothing re-encodes, re-signs, or bypasses a signature check. The assembled image
+[`docs/bcb_type1_format.md`](docs/bcb_type1_format.md)). The assembled image
 or a per-block `.bin` opens in `maps` / `diff` / `analyze` or the GUI
 Calibration tab for map viewing and editing.
+
+`lambotool med9 <file.sgo> --reencode <edited.bin>` rebuilds each block from an
+edited device image with a **corrected** BCB `[CHECKSUM]` — re-compressed
+clean-room by `lambotool.bcb_type1.encode_payload` (the inverse of the decoder,
+verified round-trip against the real `420910552` blocks) — and reports the SGO
+descriptor CRC. Checksum-correct re-encode only: **no signature is written or
+touched.** MED9.1 is checksum-only — no stored in-flash program checksum was
+found (confirmed by recompute + disassembly), so a bench-flashed plaintext image
+needs no correction; the BCB/SGO checksums matter only when re-packing a
+container.
 
 ## Calibration (Phase 2, in progress)
 
