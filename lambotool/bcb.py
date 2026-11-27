@@ -58,8 +58,11 @@ SGO_BLOCK_FORMAT_BCB = 0x11
 __all__ = [
     "BcbBlock", "BcbError", "BcbOutcome", "BcbResult", "KNOWN_MASKS",
     "assemble_med9_image", "decompress", "decompress_sgo", "encode_bcb",
-    "encode_payload", "mask_text", "parse_bcb", "sgo_block_cksum", "xorff",
+    "encode_payload", "looks_like_bcb", "mask_text", "parse_bcb",
+    "sgo_block_cksum", "xorff",
 ]
+
+_BCB_MAGIC = b"[SOURCE]"
 
 _SECTION_RE = re.compile(r"^\[([A-Z_]+)\]$")
 _CTRL_OK = frozenset((0x09, 0x0A, 0x0D))     # tab, LF, CR are allowed in the header
@@ -68,6 +71,28 @@ _CTRL_OK = frozenset((0x09, 0x0A, 0x0D))     # tab, LF, CR are allowed in the he
 def xorff(b: bytes) -> bytes:
     """The trivial XOR-0xFF obfuscation wrapping each MED9 SGO block."""
     return bytes(c ^ 0xFF for c in b)
+
+
+def looks_like_bcb(data: bytes) -> Tuple[bool, bool]:
+    """Classify a raw block as BCB Type1 and say how it is wrapped.
+
+    Returns ``(is_bcb, decoded)``:
+
+    * ``(True, True)``  — the bytes are a *clear* BCB container (``[SOURCE]`` is
+      at the start), the way Bosch/Audi-VW **ODX-F** stores method-11 FLASHDATA
+      (MED17/EDC17 TriCore);
+    * ``(True, False)`` — the bytes are XOR-FF'd, the way a **MED9 SGO** block
+      stores it (de-XOR with :func:`xorff` to reach the header);
+    * ``(False, False)`` — not a BCB Type1 container.
+
+    ``decoded`` is exactly the value to pass as :func:`parse_bcb`'s ``decoded=``.
+    """
+    head = data[:len(_BCB_MAGIC)]
+    if head == _BCB_MAGIC:
+        return True, True
+    if xorff(head) == _BCB_MAGIC:
+        return True, False
+    return False, False
 
 
 def _header_end(x: bytes, limit: int = 8192) -> int:
@@ -148,12 +173,18 @@ def parse_bcb(block_data: bytes, decoded: bool = False) -> BcbBlock:
 
 def _patch_checksum(header: bytes, cksum: int) -> bytes:
     """Return the BCB ASCII header with its ``[CHECKSUM]`` value set to ``cksum``
-    (6 hex digits) and every other byte unchanged. A header with no CHECKSUM
-    section is returned as is."""
+    and every other byte unchanged. The field keeps its original width (MED9 writes
+    6 hex digits; the MED17/EDC17 ODX-F generator writes minimal width, no leading
+    zeros), widening only if the value needs more digits — so an unchanged value
+    reproduces the original bytes exactly. A header with no CHECKSUM section is
+    returned as is."""
     m = re.search(rb"(\[CHECKSUM\]\r?\n)([0-9A-Fa-f]+)", header)
     if not m:
         return header
-    return header[:m.start(2)] + f"{cksum:06X}".encode("ascii") + header[m.end(2):]
+    hexval = f"{cksum:X}"
+    if len(hexval) < len(m.group(2)):
+        hexval = hexval.rjust(len(m.group(2)), "0")
+    return header[:m.start(2)] + hexval.encode("ascii") + header[m.end(2):]
 
 
 def sgo_block_cksum(data: bytes) -> int:
@@ -162,21 +193,25 @@ def sgo_block_cksum(data: bytes) -> int:
     return zlib.crc32(data) & 0xFFFF
 
 
-def encode_bcb(blk: BcbBlock, data: bytes, mask: bytes) -> bytes:
-    """Rebuild a full XOR-FF'd MED9 SGO block from edited plain flash ``data``.
+def encode_bcb(blk: BcbBlock, data: bytes, mask: bytes, *, wrap: bool = True) -> bytes:
+    """Rebuild a BCB Type1 block from edited plain flash ``data``.
 
     The original ASCII header is kept byte-for-byte except the ``[CHECKSUM]``
     value, corrected to ``sum(data) & 0xFFFFFF``; ``data`` is re-compressed with
     :func:`~lambotool.bcb_type1.encode_payload` under ``mask`` (pass the mask that
-    decoded the block — ``BcbResult.mask``); and the XOR-FF wrapper is re-applied.
-    ``parse_bcb(encode_bcb(blk, data, mask))`` round-trips and :func:`decompress`
-    of the result returns ``data``. Clean-room; no signature is written or touched
-    (the SGO descriptor's own 2-byte check for ``data`` is :func:`sgo_block_cksum`).
+    decoded the block — ``BcbResult.mask``). With ``wrap=True`` (default) the
+    XOR-FF wrapper is re-applied, as stored in a **MED9 SGO** block; pass
+    ``wrap=False`` for the *clear* container stored in an **ODX-F** method-11
+    FLASHDATA (MED17/EDC17 TriCore). ``parse_bcb(encode_bcb(blk, data, mask),
+    decoded=not wrap)`` round-trips and :func:`decompress` of the result returns
+    ``data``. Clean-room; no signature is written or touched (the SGO descriptor's
+    own 2-byte check for ``data`` is :func:`sgo_block_cksum`).
     """
     if not blk.header_raw:
         raise BcbError("block has no stored header to rebuild from (parse it first)")
     cksum = sum(data) & 0xFFFFFF
-    return xorff(_patch_checksum(blk.header_raw, cksum) + encode_payload(data, mask))
+    body = _patch_checksum(blk.header_raw, cksum) + encode_payload(data, mask)
+    return xorff(body) if wrap else body
 
 
 def decompress(blk: BcbBlock, *, mask: Optional[bytes] = None,

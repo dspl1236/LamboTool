@@ -432,7 +432,12 @@ def cmd_odx(args) -> int:
         print(f"Tool:         {of.tool}")
     if of.company:
         print(f"Company:      {of.company}")
-    payload = "encrypted/compressed" if of.encrypted else "plain"
+    if of.is_bcb:
+        payload = "BCB Type1 (compressed, no key)"
+    elif of.encrypted:
+        payload = "encrypted/compressed"
+    else:
+        payload = "plain"
     methods = sorted({db.flashdata.method for db in of.datablocks
                       if db.flashdata and db.flashdata.method})
     if methods:
@@ -451,9 +456,16 @@ def cmd_odx(args) -> int:
             print(f"      seg {s.short_name:20s} src=0x{s.source_start_address:X}"
                   f"  comp={s.compressed_size}  uncomp={s.uncompressed_size} "
                   f"({_fmt_size(s.uncompressed_size)})")
-    if of.encrypted:
-        print("\nNote: FLASHDATA payload is compressed/encrypted (and signed) — not "
-              "plaintext flash. Decoding needs the Bosch method; out of scope here.")
+    do_decode = getattr(args, "decode", False) or args.image or args.outdir
+    do_reencode = bool(getattr(args, "reencode", None))
+    if not (do_decode or do_reencode):
+        if of.is_bcb:
+            print("\nNote: method-11 FLASHDATA is Bosch BCB Type1 (compression, no key, "
+                  "no signature) — run `odx --decode` to assemble a plaintext TriCore "
+                  "image (add --image OUT.bin / -d DIR).")
+        elif of.encrypted:
+            print("\nNote: FLASHDATA payload is compressed/encrypted (and signed) — not "
+                  "plaintext flash. Decoding needs the Bosch method; out of scope here.")
     if args.extract:
         written = extract_raw(of, args.extract)
         print(f"\nextracted {len(written)} raw block(s) to {args.extract}")
@@ -486,7 +498,150 @@ def cmd_odx(args) -> int:
                         tgt.write_bytes(data)
                         print(f"       recovered plaintext -> {tgt}")
         print(f"  {hits}/{len(matches)} block(s) located in the dump.")
+
+    if do_reencode:
+        return _odx_reencode(args, of)
+    if do_decode:
+        return _odx_decode(args, of)
     return 0
+
+
+def _odx_mask(arg):
+    if not arg:
+        return None
+    return bytes.fromhex(arg[4:]) if arg.startswith("hex:") else arg.encode("latin-1")
+
+
+def _odx_decode(args, of) -> int:
+    """`odx --decode`: decompress every BCB Type1 FLASHDATA block to plaintext
+    TriCore flash (MED17/EDC17), verifying the container [CHECKSUM]. Optionally
+    writes each block (-d DIR) and an assembled device image (--image)."""
+    from .odx import assemble_image, decode_blocks
+
+    mask = _odx_mask(args.mask)
+    try:
+        outcomes = decode_blocks(of, mask=mask)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    bcb_blocks = [o for o in outcomes]
+    if not bcb_blocks:
+        print("\nNo BCB Type1 FLASHDATA blocks found to decode.")
+        return 1
+
+    outdir = Path(args.outdir) if args.outdir else None
+    if outdir is not None:
+        outdir.mkdir(parents=True, exist_ok=True)
+
+    print("\nDecode (BCB Type1 -> plaintext flash; container [CHECKSUM] verified):")
+    failed = 0
+    for o in bcb_blocks:
+        name = o.datablock.short_name or o.datablock.id
+        if not o.ok:
+            failed += 1
+            print(f"  {name:16s} FAIL: {o.error}")
+            continue
+        blk, data = o.block, o.result.data
+        stored = (blk.checksum or "").upper()
+        computed = sum(data) & 0xFFFFFF
+        try:
+            ok = bool(stored) and int(stored, 16) == computed
+        except ValueError:
+            ok = False
+        failed += 0 if ok else 1
+        print(f"  {name:16s} 0x{blk.start_address:08X}..0x{blk.end_address:08X}  "
+              f"{_fmt_size(len(data)):>9s}  mask={_safe_mask(o.result.mask)}  "
+              f"[CHECKSUM] {stored or '-'} {'OK' if ok else '!= %06X' % computed}")
+        if outdir is not None:
+            tgt = outdir / f"{name}_{blk.start_address:08X}.bin"
+            tgt.write_bytes(data)
+            print(f"        -> {tgt}")
+
+    if args.image:
+        try:
+            img, base, _ = assemble_image(of, mask=mask)
+        except Exception as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
+        Path(args.image).write_bytes(img)
+        print(f"\nAssembled device image @0x{base:08X}: {_fmt_size(len(img))} "
+              f"-> {args.image}")
+    print("\nPlaintext TriCore flash (compression only, no key/signature). The ECU's "
+          "internal checksum correction is separate; container re-pack to an FRF is "
+          "future work.")
+    return 1 if failed else 0
+
+
+def _odx_reencode(args, of) -> int:
+    """`odx --reencode EDITED_BIN`: rebuild each BCB block from an edited device
+    image with a corrected container [CHECKSUM]. Writes corrected clear BCB blocks
+    (as ODX-F stores them) to -d DIR. Clean-room, forge-free."""
+    from .odx import assemble_image, reencode_block
+
+    try:
+        edited = Path(args.reencode).read_bytes()
+    except OSError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    mask = _odx_mask(args.mask)
+    try:
+        _, base, outcomes = assemble_image(of, mask=mask)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+    outdir = Path(args.outdir) if args.outdir else None
+    if outdir is not None:
+        outdir.mkdir(parents=True, exist_ok=True)
+    stem = Path(args.file).stem
+
+    print(f"\nEdited image: {Path(args.reencode).name}  ({len(edited):,} bytes, "
+          f"base 0x{base:08X})")
+    print("Re-encode (corrected container [CHECKSUM]):")
+    failed = 0
+    for o in outcomes:
+        if not o.ok or o.block is None:
+            continue
+        blk, m = o.block, o.result.mask
+        lo, hi = blk.start_address - base, blk.end_address - base + 1
+        seg = edited[lo:hi]
+        if len(seg) != blk.region_size:
+            failed += 1
+            print(f"  0x{blk.start_address:08X}..0x{blk.end_address:08X}  SKIP: edited "
+                  f"image has {len(seg):#x} bytes here, block needs {blk.region_size:#x}")
+            continue
+        new_block = reencode_block(blk, seg, m)
+        try:
+            from .bcb import decompress, parse_bcb
+            ok = decompress(parse_bcb(new_block, decoded=True)).data == seg
+        except Exception:
+            ok = False
+        failed += 0 if ok else 1
+        new_cks = sum(seg) & 0xFFFFFF
+        try:
+            orig_cks = int(blk.checksum, 16) if blk.checksum else None
+        except ValueError:
+            orig_cks = None
+        changed = "" if orig_cks == new_cks else "  (changed)"
+        print(f"  0x{blk.start_address:08X}..0x{blk.end_address:08X}  [CHECKSUM] "
+              f"{blk.checksum or '-'} -> {new_cks:06X}{changed}  "
+              f"verify {'OK' if ok else 'FAIL'}")
+        if outdir is not None:
+            tgt = outdir / f"{stem}_{blk.start_address:08X}.bcb"
+            tgt.write_bytes(new_block)
+            print(f"        -> {tgt}")
+    print("\nCorrected, re-compressed BCB blocks (clear, as ODX-F stores them). The ECU's "
+          "internal TriCore checksum correction and full FRF container re-pack are future "
+          "work; no signature is written or touched.")
+    return 1 if failed else 0
+
+
+def _safe_mask(mask: bytes) -> str:
+    try:
+        t = mask.decode("ascii")
+        return t if t.isprintable() else "hex:" + mask.hex()
+    except (UnicodeDecodeError, AttributeError):
+        return "hex:" + (mask.hex() if mask else "")
 
 
 def cmd_tricore(args) -> int:
@@ -592,7 +747,11 @@ def _med9_reencode(args, sgo) -> int:
             ok = False
         failed += 0 if ok else 1
         new_cks = sum(seg) & 0xFFFFFF
-        changed = "" if f"{new_cks:06X}" == (blk.checksum or "").upper() else "  (changed)"
+        try:
+            orig_cks = int(blk.checksum, 16) if blk.checksum else None
+        except ValueError:
+            orig_cks = None
+        changed = "" if orig_cks == new_cks else "  (changed)"
         print(f"  [{o.index}] 0x{a:06X}..0x{b:06X}  [CHECKSUM] {blk.checksum or '-'} "
               f"-> {new_cks:06X}{changed}  SGO-CRC {sgo_block_cksum(seg):04X}  "
               f"verify {'OK' if ok else 'FAIL'}")
@@ -1093,8 +1252,22 @@ def main() -> int:
     s.add_argument("--limit", type=int, default=15, help="sample maps to print")
 
     s = sub.add_parser("odx", help="Read an ODX-F flash container (structure + "
-                                   "security; raw extract; dump match)")
+                                   "security; decode BCB; raw extract; dump match)")
     s.add_argument("file")
+    s.add_argument("--decode", action="store_true",
+                   help="decompress BCB Type1 (method-11) FLASHDATA to plaintext "
+                        "TriCore flash (MED17/EDC17); verifies each container [CHECKSUM]")
+    s.add_argument("--image", metavar="OUT.bin",
+                   help="with --decode: assemble the decoded blocks into a device "
+                        ".bin at their flash addresses (implies --decode)")
+    s.add_argument("-d", "--outdir", metavar="DIR",
+                   help="with --decode/--reencode: write each (re)decoded block here")
+    s.add_argument("--reencode", metavar="EDITED_BIN",
+                   help="re-encode BCB blocks from an edited device image (the --image "
+                        "output, edited): corrects each container [CHECKSUM], self-verifies")
+    s.add_argument("--mask",
+                   help="force the BCB XOR mask: ASCII text or hex:AABB.. "
+                        "(default: auto — known masks, then derive)")
     s.add_argument("--extract", metavar="DIR",
                    help="write each datablock's raw payload to DIR (may be encrypted)")
     s.add_argument("--match", metavar="DUMP",
