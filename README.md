@@ -173,11 +173,38 @@ and the SECURITY scheme (per-block CRC plus the `SA2` firmware signature).
 lambotool odx FL_9Y0907589_Z714__V001.odx [--extract <dir>]
 ```
 
-On real Bosch containers the FLASHDATA is compressed **and** encrypted
-(`ENCRYPT-COMPRESS-METHOD`) and the session is signed (`SA2` / `FW-SIGNATURE`),
-so the payload is **not** plaintext flash. The reader reports the method and can
-write the raw (still-encrypted) blocks with `--extract`, without pretending to
-produce a clean image — decoding the Bosch method is out of scope here.
+**Method 11 = Bosch BCB Type1 (MED17 / EDC17).** Audi-VW's `ODX-Generator` ships
+Infineon-TriCore engine data as a *clear* `[SOURCE]/[CHECKSUM]/[FORMAT]/
+[START_ADDRESS]/[END_ADDRESS]` BCB container whose body is **compressed, not
+encrypted** — the same format LamboTool already decodes for MED9. `--decode`
+turns these into a plaintext TriCore device image, verifying each container
+`[CHECKSUM]`; no key and no signature are involved:
+
+```
+lambotool odx FL_4G0906014___0013.odx --decode                   # verify + list blocks
+lambotool odx FL_4G0906014___0013.odx --decode --image out.bin   # assemble a device .bin
+lambotool odx FL_4G0906014___0013.odx --decode -d blocks/        # write each block
+```
+
+Verified on real Audi C7 3.0T **MED17.1.1** containers (`4G0906014` / `4G0906560`,
+TC1797, 4 MiB at `0x80000000`): all six blocks decode and every container
+`[CHECKSUM]` reproduces. **`--reencode <edited.bin>`** rebuilds each block from an
+edited device image (the `--image` output) with a **corrected** container
+`[CHECKSUM]`, self-verifying by re-decoding — clean-room and forge-free, no
+signature written or touched:
+
+```
+lambotool odx FL_4G0906014___0013.odx --reencode out.edited.bin -d blocks/
+```
+
+The ECU-internal TriCore checksum (the runtime CRC a bench / OBD flash must also
+correct) and a full FRF container re-pack are separate, later work.
+
+On **other** Bosch containers (e.g. MG1 `9Y0907589`, method **2A**) the FLASHDATA
+is genuinely compressed **and** encrypted and the session is signed (`SA2` /
+`FW-SIGNATURE`), so the payload is **not** plaintext flash. The reader reports the
+method and writes the raw (still-encrypted) blocks with `--extract`, without
+pretending to decode it — the Bosch method is out of scope here.
 
 **`--match <dump>`** recovers a block's **plaintext without decrypting**: the
 per-block `FW-CHECKSUM` is the CRC-32 of the *uncompressed, unencrypted* block,

@@ -11,12 +11,23 @@ checksum, firmware signature, security method) used to validate a download.
 
 This reader recovers the full **structure** — part number, revision, the block /
 segment layout, sizes, the compression/encryption method id and the security
-scheme — and the raw payload bytes. On real Bosch containers the FLASHDATA is
-compressed **and** encrypted (``ENCRYPT-COMPRESS-METHOD`` is set) and the block
-is signed (``FW-SIGNATURE``), so the payload is **not** plaintext flash: decoding
-it needs the Bosch method, which is out of scope here (and overlaps signed-flash
-work). The reader is honest about that — it reports the method and gives access
-to the raw (still-encrypted) blocks, without pretending to produce a clean image.
+scheme — and the raw payload bytes.
+
+Two FLASHDATA cases occur:
+
+* **method 11 = Bosch BCB Type1** (MED17/EDC17 TriCore, e.g. Audi ``4G0906014``):
+  the payload is a *clear* ``[SOURCE]/[CHECKSUM]/[FORMAT]/[START_ADDRESS]/
+  [END_ADDRESS]`` BCB container with a **compressed** (not encrypted) body — the
+  very format :mod:`lambotool.bcb` already decodes (and re-encodes) for MED9. So
+  :func:`decode_blocks` / :func:`assemble_image` turn these containers into a
+  plaintext TriCore device image, no key and no signature involved, and
+  :func:`reencode_block` rebuilds a block from an edited image with a corrected
+  container ``[CHECKSUM]``.
+* **a real encryption method** (e.g. ``2A`` on some MG1/newer containers): the
+  payload is genuinely compressed **and** encrypted and the block is signed
+  (``FW-SIGNATURE``); that is not plaintext flash and decoding it needs the Bosch
+  method, which is out of scope here. The reader stays honest — it reports the
+  method and gives access to the raw blocks without pretending to decode them.
 """
 
 from __future__ import annotations
@@ -25,7 +36,17 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
+
+from .bcb import (
+    BcbBlock,
+    BcbError,
+    BcbResult,
+    decompress,
+    encode_bcb,
+    looks_like_bcb,
+    parse_bcb,
+)
 
 
 def _txt(el: Optional[ET.Element], tag: str, default: str = "") -> str:
@@ -70,11 +91,20 @@ class OdxFlashData:
     method_type: str = ""         # its TYPE attribute (e.g. A_BYTEFIELD)
     compressed_size: int = 0
     uncompressed_size: int = 0
-    data: bytes = b""             # raw payload (still compressed/encrypted)
+    data: bytes = b""             # raw payload (compressed BCB, or encrypted)
+
+    @property
+    def is_bcb(self) -> bool:
+        """True when the raw payload is a Bosch BCB Type1 container (clear or
+        XOR-FF'd) — compressed, not encrypted, and decodable with no key."""
+        return looks_like_bcb(self.data)[0]
 
     @property
     def encrypted(self) -> bool:
-        return bool(self.method) and self.method.upper() not in ("", "00")
+        """True only for a genuine encryption method — a method is set, it is not
+        plaintext (``00``), and the payload is not a decodable BCB container."""
+        return (bool(self.method) and self.method.upper() not in ("", "00")
+                and not self.is_bcb)
 
 
 @dataclass
@@ -112,6 +142,13 @@ class OdxFlash:
     @property
     def encrypted(self) -> bool:
         return any(db.flashdata is not None and db.flashdata.encrypted
+                   for db in self.datablocks)
+
+    @property
+    def is_bcb(self) -> bool:
+        """True when any datablock's FLASHDATA is a Bosch BCB Type1 container
+        (MED17/EDC17 TriCore) — decodable to plaintext with no key/signature."""
+        return any(db.flashdata is not None and db.flashdata.is_bcb
                    for db in self.datablocks)
 
     @property
@@ -228,3 +265,91 @@ def extract_raw(of: OdxFlash, out_dir) -> List[str]:
         path.write_bytes(db.flashdata.data)
         written.append(str(path))
     return written
+
+
+# ── BCB Type1 decode / assemble / re-encode (MED17/EDC17 TriCore) ─────────────
+
+@dataclass
+class OdxBcbOutcome:
+    """Per-datablock BCB decode result: exactly one of ``result`` / ``error`` is
+    set for a BCB block; a non-BCB block is simply not returned."""
+    datablock: OdxDatablock
+    block: Optional[BcbBlock] = None
+    result: Optional[BcbResult] = None
+    error: Optional[str] = None
+
+    @property
+    def ok(self) -> bool:
+        return self.result is not None
+
+
+def decode_blocks(of: OdxFlash, *, mask: Optional[bytes] = None) -> List[OdxBcbOutcome]:
+    """Decode every BCB Type1 FLASHDATA block of a parsed ODX-F to plaintext.
+
+    Each block is parsed with the wrap its bytes indicate (clear for ODX-F,
+    XOR-FF'd for a MED9-style payload — :func:`lambotool.bcb.looks_like_bcb`) and
+    decompressed; the container ``[CHECKSUM]`` and region span verify the decode.
+    A block that fails on its own mask is retried with the masks that decoded the
+    others (rescuing blocks too small for mask derivation). Non-BCB blocks (ERASE
+    descriptors, encrypted payloads) are skipped. Returns one outcome per BCB
+    block, in file order.
+    """
+    outcomes: List[OdxBcbOutcome] = []
+    for db in of.datablocks:
+        fd = db.flashdata
+        if fd is None or not fd.data:
+            continue
+        is_bcb, decoded = looks_like_bcb(fd.data)
+        if not is_bcb:
+            continue
+        try:
+            blk = parse_bcb(fd.data, decoded=decoded)
+        except Exception as exc:                       # pragma: no cover - defensive
+            outcomes.append(OdxBcbOutcome(db, error=f"container parse failed: {exc}"))
+            continue
+        try:
+            outcomes.append(OdxBcbOutcome(db, block=blk, result=decompress(blk, mask=mask)))
+        except BcbError as exc:
+            outcomes.append(OdxBcbOutcome(db, block=blk, error=str(exc)))
+    # rescue pass: retry failures with the masks that decoded other blocks
+    found = tuple(dict.fromkeys(o.result.mask for o in outcomes if o.ok))
+    if mask is None and found:
+        for o in outcomes:
+            if not o.ok and o.block is not None:
+                try:
+                    o.result = decompress(o.block, extra_masks=found)
+                    o.error = None
+                except BcbError as exc:
+                    o.error = str(exc)
+    return outcomes
+
+
+def assemble_image(of: OdxFlash, *, mask: Optional[bytes] = None
+                   ) -> Tuple[bytes, int, List[OdxBcbOutcome]]:
+    """Decode all BCB blocks and place them at their BCB flash addresses.
+
+    Returns ``(image, base, outcomes)`` where ``base`` is the device base address
+    (the lowest block START rounded down to a 1 MiB boundary, e.g. ``0x80000000``
+    for TC1797 PFLASH) and ``image`` spans ``base`` up to the highest block end,
+    0xFF-filled in the gaps. Raises :class:`~lambotool.bcb.BcbError` if nothing
+    decodable with an address range is present.
+    """
+    outcomes = decode_blocks(of, mask=mask)
+    placed = [(o.block.start_address, o.result.data) for o in outcomes
+              if o.ok and o.block is not None and o.block.region_size > 0]
+    if not placed:
+        raise BcbError("no decodable BCB block with an address range in this ODX")
+    base = min(a for a, _ in placed) & ~0xFFFFF
+    size = max(a + len(d) for a, d in placed) - base
+    img = bytearray(b"\xFF" * size)
+    for a, d in placed:
+        img[a - base:a - base + len(d)] = d
+    return bytes(img), base, outcomes
+
+
+def reencode_block(blk: BcbBlock, data: bytes, mask: bytes) -> bytes:
+    """Rebuild one ODX-F FLASHDATA block (clear BCB Type1) from edited flash
+    ``data`` with a corrected ``[CHECKSUM]``. Thin wrapper over
+    :func:`lambotool.bcb.encode_bcb` with ``wrap=False`` (ODX-F stores the BCB
+    container un-XOR'd). No signature is written or touched."""
+    return encode_bcb(blk, data, mask, wrap=False)
