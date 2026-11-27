@@ -276,6 +276,41 @@ found (confirmed by recompute + disassembly), so a bench-flashed plaintext image
 needs no correction; the BCB/SGO checksums matter only when re-packing a
 container.
 
+## Signature forge (e=3, gated)
+
+Some signed Bosch / VAG flash containers carry an **RSA-1024, e=3** signature
+(`SIG_SHA1-RSA1024`, EMSA-PKCS1-v1_5 over `SHA1(BE32(block#) || BE32(len) ||
+data)`) that the ECU **bootloader** — not ODIS — verifies. `lambotool forge` is a
+clean-room implementation of the **e=3 low-exponent forgery** (Bleichenbacher
+2006 / "BERserk"): it fabricates a signature a *non-conformant* verifier accepts,
+using **no private key** and recovering none.
+
+```
+lambotool forge status
+lambotool forge self-test --arm                  # with the env latch set
+lambotool forge verify --modulus <hex> --sig <hex> --digest <hex>
+lambotool forge sign --modulus <hex> --block 1 --data block.bin --arm -o out.sig
+```
+
+It is **gated** three ways (`lambotool/forge/safety.py`): the module is compiled
+in only in this (private) build, the `LAMBOTOOL_FORGE` environment latch must
+hold the exact token, and every forge needs `--arm`. `verify` is ungated —
+checking a signature against a *public* modulus is harmless and is the useful
+pre-flight ("would this ECU accept this image+signature?").
+
+**Honest limits.** The forge only beats a verifier that ignores the PKCS#1
+padding length and the bytes after the hash. A **conformant** verifier rejects it,
+and for RSA-1024 / SHA-1 the construction fits at most ~5 `0xFF` padding bytes —
+never the 8 PKCS#1 requires — so there is no e=3 forgery against a strict checker.
+Whether a given ECU bootloader is lax enough is **unconfirmed** (the bootloaders
+are undumped); confirm against a real signature oracle before relying on it. Use
+it to re-sign **your own** ECU's edited calibration (off-road / competition).
+
+**Packaging.** The forge is the one capability whose public exposure is a
+separate decision: a public build sets `FORGE_COMPILED = False` to ship the
+module inert (or splits it into its own distribution). That is deferred to
+release time.
+
 ## Calibration (Phase 2, in progress)
 
 Phase 2 reverse-engineers the engine **calibration** bank, offline. The engine
