@@ -426,6 +426,10 @@ def cmd_odx(args) -> int:
         return 1
     from_frf = looks_like_frf(raw)
     arcname = Path(args.file).name
+    # a .bin positional is an edited device image to re-pack (not a container):
+    # resolve its base (--template / sidecar) instead of parsing it as ODX.
+    if not from_frf and raw[:64].lstrip()[:1] != b"<":
+        return _odx_repack_from_bin(args, raw)
     if from_frf:
         try:
             odx_text = unwrap_frf(raw).decode("utf-8", "replace")
@@ -518,7 +522,12 @@ def cmd_odx(args) -> int:
         print(f"  {hits}/{len(matches)} block(s) located in the dump.")
 
     if do_repack:
-        return _odx_repack(args, odx_text, arcname, from_frf)
+        try:
+            edited = Path(args.repack).read_bytes()
+        except OSError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
+        return _odx_repack(args, odx_text, arcname, from_frf, edited)
     if do_reencode:
         return _odx_reencode(args, of)
     if do_decode:
@@ -526,21 +535,15 @@ def cmd_odx(args) -> int:
     return 0
 
 
-def _odx_repack(args, odx_text, arcname, from_frf) -> int:
-    """`odx --repack EDITED_BIN`: rebuild the whole container from an edited device
-    image — re-encode each BCB block (corrected [CHECKSUM]), update the ODX
-    FW-CHECKSUMs / sizes, verify the result re-decodes to the edited image, and
-    write it (.odx, or a re-wrapped flashable .frf if --out ends .frf)."""
+def _odx_repack(args, odx_text, arcname, from_frf, edited) -> int:
+    """Rebuild the whole container from an edited device image — re-encode each
+    BCB block (corrected [CHECKSUM]), update the ODX FW-CHECKSUMs / sizes, verify
+    the result re-decodes to the edited image, and write the chosen --format."""
     from .bcb import BcbError
     from .forge import ForgeDisabled
     from .frf import wrap_frf
     from .odx import assemble_image, parse_odx, repack_odx, rsa_signatures
 
-    try:
-        edited = Path(args.repack).read_bytes()
-    except OSError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return 1
     mask = _odx_mask(args.mask)
 
     sigs = rsa_signatures(parse_odx(odx_text))
@@ -665,6 +668,105 @@ def _repack_note(fmt, reforce, resign) -> str:
                 "FW-CHECKSUMs corrected. Real-ECU flash acceptance is unverified.")
     return ("odx = ODX-F container for ODX-aware flashers / inspection; "
             "FW-CHECKSUMs corrected. Real-ECU flash acceptance is unverified.")
+
+
+def _odx_repack_from_bin(args, edited) -> int:
+    """The positional file is an edited device .bin. Resolve its base container
+    (--template, then the sidecar), validate the pairing, and repack — or, with a
+    sidecar but no container, correct the image's internal CRC-32s in place."""
+    from .basefind import resolve_base, validate_pairing
+    from .odx import assemble_image, parse_odx
+
+    mask = _odx_mask(args.mask)
+    try:
+        res = resolve_base(args.file, getattr(args, "template", None))
+    except (OSError, ValueError) as e:
+        print(f"ERROR: could not load --template: {e}", file=sys.stderr)
+        return 1
+
+    if res.how == "arg":
+        base_label = f"Base container: {res.source}  (--template)"
+    elif res.how in ("sidecar-path", "sidecar-dir"):
+        base_label = f"Base container: {res.source}  (sidecar)"
+    else:
+        base_label = "Base container: none" + (f" — {res.note}" if res.note else "")
+
+    fmt = _repack_format(args, res.from_frf)
+    if res.odx_text is None:
+        return _odx_correct_bin(args, edited, res, fmt, base_label)
+
+    of = parse_odx(res.odx_text)
+    try:
+        orig_img, _, _ = assemble_image(of, mask=mask)
+    except Exception:  # noqa: BLE001  (best-effort original for the diff warning)
+        orig_img = None
+    errors, warnings = validate_pairing(edited, original_image=orig_img,
+                                        sidecar=res.sidecar)
+    print(base_label)
+    for w in warnings:
+        print(f"  warning: {w}")
+    if errors:
+        for e in errors:
+            print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    return _odx_repack(args, res.odx_text, res.arcname, res.from_frf, edited)
+
+
+def _odx_correct_bin(args, edited, res, fmt, base_label) -> int:
+    """No base container — but with a sidecar we can still restore each block's
+    canonical internal CRC-32 in the raw image (bench-ready .bin). Rebuilding an
+    .odx/.frf needs --template."""
+    from .odx import DEADBEEF, reforce_block
+
+    print(base_label)
+    sc = res.sidecar
+    if sc is None:
+        print("ERROR: no base container and no sidecar beside the .bin — pass "
+              "--template <base.frf|.odx>.", file=sys.stderr)
+        return 1
+    if fmt != "bin":
+        print(f"ERROR: without a base container a .{fmt} cannot be rebuilt from a bare "
+              ".bin. Pass --template <base.frf|.odx>, or use --format bin to correct the "
+              "internal CRC-32 in place.", file=sys.stderr)
+        return 1
+    exp = (sc.get("image") or {}).get("size")
+    if exp and len(edited) != exp:
+        print(f"ERROR: image is {len(edited):#x} bytes, sidecar expects {exp:#x}.",
+              file=sys.stderr)
+        return 1
+
+    img = bytearray(edited)
+    corrected = skipped = 0
+    print("\nInternal CRC-32 correction from sidecar (no container):")
+    for b in sc.get("blocks") or []:
+        off, ln = b["offset"], b["length"]
+        seg = bytes(img[off:off + ln])
+        if not b.get("deadbeef_trailer") or seg[-4:] != DEADBEEF:
+            skipped += 1
+            print(f"  {b['short_name']:16s} skipped (no 0xDEADBEEF trailer)")
+            continue
+        try:
+            fixed = reforce_block(seg, int(b["crc32"], 16), slot=b.get("fixup_slot", 16))
+        except Exception as e:  # noqa: BLE001
+            skipped += 1
+            print(f"  {b['short_name']:16s} skip: {e}")
+            continue
+        img[off:off + ln] = fixed
+        corrected += 1
+        print(f"  {b['short_name']:16s} 0x{int(b['start_address'], 16):08X}  "
+              f"crc32 -> {b['crc32']}")
+
+    out = args.out or (Path(args.file).stem + ".corrected.bin")
+    try:
+        Path(out).write_bytes(bytes(img))
+    except OSError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    print(f"\n-> {out}  ({len(img):,} bytes)  {corrected} corrected, {skipped} skipped")
+    print("bin = corrected device image for bench / boot-mode / BDM; internal block "
+          "CRC-32 re-forced to the canonical target. Real-ECU flash acceptance is "
+          "unverified.")
+    return 0 if corrected else 1
 
 
 def _odx_decode(args, of, from_frf=False, arcname="") -> int:
@@ -1609,6 +1711,9 @@ def main(argv=None) -> int:
                    help="with --repack / --decode --image: don't write the "
                         "<output>.lambo.json provenance sidecar (block map + checksum "
                         "method/width + source container, for a later --repack of a .bin)")
+    s.add_argument("--template", metavar="FRF_OR_ODX",
+                   help="base .frf/.odx container when the positional FILE is an edited "
+                        ".bin; if omitted it is taken from the bin's .lambo.json sidecar")
     s.add_argument("--resign", action="store_true",
                    help="with --repack: forge each RSA-signed block's signature (e=3) "
                         "into the ODX (needs --modulus + --arm; no-op on checksum-only "
