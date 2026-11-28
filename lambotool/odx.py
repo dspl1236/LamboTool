@@ -458,9 +458,12 @@ def repack_odx(odx_text: str, edited: bytes, *, reforce: bool = False,
     db_by_name = {_txt(db, "SHORT-NAME"): db for db in flash.iter("DATABLOCK")}
     sec_by_vf: Dict[str, ET.Element] = {}
     for sec in flash.iter("SECURITY"):
-        m = sec.find("SECURITY-METHOD")
         vf = _txt(sec, "VALIDITY-FOR")
-        if vf and m is not None and (m.text or "").strip() == "CRC":
+        fwc = sec.find("FW-CHECKSUM")
+        # the per-block checksum SECURITY, whatever its method is named: AUDI-VW's
+        # generator calls it CRC, EB tresos calls it CRC32 — key off the presence
+        # of a FW-CHECKSUM, not the method string.
+        if vf and fwc is not None and (fwc.text or "").strip():
             sec_by_vf[vf] = sec
 
     finals: Dict[int, Tuple[str, bytes]] = {}       # start_address -> (name, stored seg)
@@ -501,8 +504,10 @@ def repack_odx(odx_text: str, edited: bytes, *, reforce: bool = False,
         sec = sec_by_vf.get(name)
         if sec is not None:
             fw = sec.find("FW-CHECKSUM")
-            if fw is not None:
-                fw.text = f"{block_fw_checksum(seg):04X}"
+            if fw is not None and (fw.text or "").strip():
+                width = len((fw.text or "").strip())     # keep the field's own width
+                fw_mask = (1 << (width * 4)) - 1          # 16-bit (4 hex) or 32-bit (8 hex)
+                fw.text = f"{block_crc32(seg) & fw_mask:0{width}X}"
 
     if sig_updates:
         for sec in flash.iter("SECURITY"):
