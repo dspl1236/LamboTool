@@ -624,7 +624,15 @@ def _odx_decode(args, of) -> int:
         return 1
     bcb_blocks = [o for o in outcomes]
     if not bcb_blocks:
-        print("\nNo BCB Type1 FLASHDATA blocks found to decode.")
+        plain = [db for db in of.datablocks
+                 if db.flashdata and len(db.flashdata.data) > 1
+                 and (db.flashdata.method or "").strip() in ("", "00")]
+        if plain:
+            print(f"\n{len(plain)} plaintext (method-00) block(s) — already uncompressed, "
+                  "no BCB to decode. Use `--extract DIR` to write them out (e.g. the "
+                  "EB tresos plaintext modules like 470909554).")
+        else:
+            print("\nNo BCB Type1 FLASHDATA blocks found to decode.")
         return 1
 
     outdir = Path(args.outdir) if args.outdir else None

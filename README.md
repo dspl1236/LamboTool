@@ -211,7 +211,11 @@ block's full CRC-32 — not just the low 16 — is back to stock.
 container from an edited device image in one step: it re-encodes every block
 (corrected `[CHECKSUM]`), rewrites each block's `DATA`, `COMPRESSED-SIZE` and
 `FW-CHECKSUM` in the ODX, and **verifies the result re-decodes to exactly what it
-stored**. `--reforce` restores each block's canonical full CRC-32 as above. The
+stored**. The `FW-CHECKSUM` is updated whatever its method is called (AUDI-VW's
+`CRC` or EB tresos's `CRC32`) and at the field's own width (16-bit low word or the
+full 32-bit CRC-32 some modules use). Plaintext (method-00) modules — e.g. the
+EB-tresos companion `470909554` — are recognised and read with `--extract` (they
+carry no BCB to decompress). `--reforce` restores each block's canonical full CRC-32 as above. The
 `odx` command reads a `.frf` directly (not just a pre-extracted `.odx`), and if
 `-o` ends in `.frf` the output is re-wrapped into a flashable FRF — the wrapper is
 a keystream XOR under the public universal `frf.key` and is self-inverse, so the

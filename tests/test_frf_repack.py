@@ -192,3 +192,34 @@ def test_resign_is_gated_without_arm(monkeypatch):
     img, _, _ = assemble_image(parse_odx(_odx_signed(a)))
     with pytest.raises(ForgeDisabled):
         repack_odx(_odx_signed(a), img, sign=N, arm=False)
+
+
+def test_repack_handles_crc32_method_and_full_width():
+    # EB tresos names the checksum method "CRC32" (not AUDI-VW's "CRC") and some
+    # (plaintext) modules use a full 32-bit FW-CHECKSUM field. Re-pack must key off
+    # the FW-CHECKSUM presence (not the method string) and keep the field's width.
+    a = _blockdata(1500, 21)
+    payload = _bcb(a, 0x80004000)
+    text = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<ODX><FLASH><SHORT-NAME>FL_W</SHORT-NAME>'
+        f'<FLASHDATA ID="FD_0"><SHORT-NAME>DB_01DATA</SHORT-NAME>'
+        f"<COMPRESSED-SIZE>{len(payload)}</COMPRESSED-SIZE><UNCOMPRESSED-SIZE>{len(a)}</UNCOMPRESSED-SIZE>"
+        f'<ENCRYPT-COMPRESS-METHOD TYPE="A_BYTEFIELD">11</ENCRYPT-COMPRESS-METHOD>'
+        f'<DATAFORMAT SELECTION="BINARY"/><DATA>{payload.hex().upper()}</DATA></FLASHDATA>'
+        f'<DATABLOCK ID="DB_0" TYPE="FLASH_DATA"><SHORT-NAME>DB_01DATA</SHORT-NAME>'
+        f'<FLASHDATA-REF ID-REF="FD_0"/><SEGMENT><SHORT-NAME>SEG</SHORT-NAME>'
+        f"<SOURCE-START-ADDRESS>1</SOURCE-START-ADDRESS><COMPRESSED-SIZE>{len(payload)}</COMPRESSED-SIZE>"
+        f"<UNCOMPRESSED-SIZE>{len(a)}</UNCOMPRESSED-SIZE></SEGMENT></DATABLOCK>"
+        f"<SECURITY><SECURITY-METHOD>CRC32</SECURITY-METHOD>"
+        f"<FW-CHECKSUM>{zlib.crc32(a) & 0xFFFFFFFF:08X}</FW-CHECKSUM>"
+        f"<VALIDITY-FOR>DB_01DATA</VALIDITY-FOR></SECURITY></FLASH></ODX>"
+    )
+    img, _, _ = assemble_image(parse_odx(text))
+    edited = bytearray(img)
+    edited[0x4000 + 50] ^= 0xFF
+    new_text, _, blocks = repack_odx(text, bytes(edited))
+    assert all(b.verified for b in blocks)
+    a_edit = bytes(edited[0x4000:0x4000 + len(a)])
+    fw = next(e["FW-CHECKSUM"] for e in parse_odx(new_text).securities if e.get("FW-CHECKSUM"))
+    assert len(fw) == 8                                       # 8-hex field width preserved
+    assert int(fw, 16) == (zlib.crc32(a_edit) & 0xFFFFFFFF)   # updated full 32-bit, not truncated
