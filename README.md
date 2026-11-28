@@ -222,9 +222,21 @@ lambotool odx FL_4G0906014___0013.frf --repack edited.bin --reforce -o out.frf
 ```
 
 Verified on the real `4G0906014`: `.frf` → decode → edit → `--repack` → `.frf`,
-with the re-packed container re-decoding to the edited image on every block. No
-signature is re-forged (use `forge` for that); real-ECU flash acceptance is
-unverified (nothing here has touched hardware).
+with the re-packed container re-decoding to the edited image on every block.
+
+**Re-sign (signed containers only).** Most MED17-petrol containers are
+**checksum-only**: the real `4G0906014` carries an SA2 SecurityAccess *unlock*
+script and per-block CRC, but **no RSA image signature** — so a re-pack is already
+container-complete and `--repack` says so. A *signed* Bosch container (`SIG_S` /
+`SIG_SHA*-RSA*`, with a 128/384-byte `FW-SIGNATURE` per block) instead needs its
+signatures re-made after an edit; **`odx --repack <edited.bin> --resign --modulus
+<hex> --arm`** forges each signed block's e=3 signature (over
+`SHA1(block# ‖ len ‖ data)`) into the ODX. It is **gated** like `forge`
+(`--arm` + the `LAMBOTOOL_FORGE` env latch) and is a no-op on checksum-only
+containers. Same honesty as `forge`: it only satisfies a **non-conformant** e=3
+verifier and real-ECU acceptance is **unverified** — nothing here has touched
+hardware. The SecurityAccess unlock itself is computed separately with `seedkey`
+from the container's embedded SA2 script.
 
 On **other** Bosch containers (e.g. MG1 `9Y0907589`, method **2A**) the FLASHDATA
 is genuinely compressed **and** encrypted and the session is signed (`SA2` /
