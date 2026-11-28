@@ -392,6 +392,23 @@ def reforce_block(data: bytes, target_crc32: int, *, slot: int = 16) -> bytes:
 
 # ── full ODX re-pack ──────────────────────────────────────────────────────────
 
+def rsa_signatures(of: OdxFlash) -> List[Dict[str, str]]:
+    """The per-block **RSA image signatures** in a container (``SIG_S`` /
+    ``SIG_SHA*-RSA*``): a session SECURITY whose method starts ``SIG`` (or carries a
+    >= 64-byte ``FW-SIGNATURE``) and names a block via ``VALIDITY-FOR``. Excludes the
+    SA2 seed->key *unlock* (short, no VALIDITY-FOR) and the per-block CRC. An empty
+    list means the container is checksum-only (no image signature to re-forge)."""
+    out: List[Dict[str, str]] = []
+    for e in of.securities:
+        method = (e.get("method") or "").upper()
+        sig = e.get("FW-SIGNATURE") or ""
+        vf = e.get("VALIDITY-FOR")
+        if vf and (method.startswith("SIG") or len(sig) // 2 >= 64):
+            out.append({"block": vf, "method": e.get("method", ""),
+                        "bytes": str(len(sig) // 2)})
+    return out
+
+
 @dataclass
 class RepackBlock:
     """Per-block result of :func:`repack_odx`."""
@@ -399,10 +416,12 @@ class RepackBlock:
     start_address: int
     fw_checksum: int        # the FW-CHECKSUM written (crc32 & 0xFFFF of the stored block)
     verified: bool          # the re-packed ODX re-decodes to exactly what was encoded
+    resigned: bool = False  # an RSA image signature was re-forged for this block
 
 
 def repack_odx(odx_text: str, edited: bytes, *, reforce: bool = False,
-               mask: Optional[bytes] = None
+               mask: Optional[bytes] = None, sign: Optional[int] = None,
+               ff: int = 1, arm: bool = False
                ) -> Tuple[str, int, List[RepackBlock]]:
     """Re-pack an ODX-F from an edited device image.
 
@@ -412,7 +431,11 @@ def repack_odx(odx_text: str, edited: bytes, *, reforce: bool = False,
     (``crc32 & 0xFFFF``) are updated in place; everything else in the XML is left
     untouched. With ``reforce=True`` each block's canonical full CRC-32 is restored
     first (trailer fixup), so the stored block differs from the raw edit in those
-    few bytes.
+    few bytes. With ``sign`` set to an RSA public modulus, each block that carries
+    an RSA image signature (:func:`rsa_signatures`) gets a **forged** e=3 signature
+    (preimage ``SHA1(BE32(block#) ‖ BE32(len) ‖ data)``) written into its
+    ``FW-SIGNATURE`` — gated, so ``arm=True`` and the forge env latch are required
+    (checksum-only containers have none, so ``sign`` is a no-op for them).
 
     ``edited`` is a device image at the base :func:`assemble_image` uses (the lowest
     block START rounded down to 1 MiB). Returns ``(new_odx_text, base, blocks)``;
@@ -427,6 +450,7 @@ def repack_odx(odx_text: str, edited: bytes, *, reforce: bool = False,
     if not placed:
         raise BcbError("no decodable BCB block with an address range to re-pack")
     base = min(o.block.start_address for o in placed) & ~0xFFFFF
+    signed_names = {s["block"] for s in rsa_signatures(of)} if sign is not None else set()
 
     root = ET.fromstring(odx_text)
     flash = root.find(".//FLASH") if root.tag != "FLASH" else root
@@ -440,6 +464,7 @@ def repack_odx(odx_text: str, edited: bytes, *, reforce: bool = False,
             sec_by_vf[vf] = sec
 
     finals: Dict[int, Tuple[str, bytes]] = {}       # start_address -> (name, stored seg)
+    sig_updates: Dict[str, str] = {}                # block short-name -> forged FW-SIGNATURE hex
     for o in placed:
         lo, hi = o.block.start_address - base, o.block.end_address - base + 1
         seg = edited[lo:hi]
@@ -451,6 +476,13 @@ def repack_odx(odx_text: str, edited: bytes, *, reforce: bool = False,
         new_bcb = reencode_block(o.block, seg, o.result.mask)
         name = o.datablock.short_name
         finals[o.block.start_address] = (name, seg)
+        if sign is not None and name in signed_names:
+            from .forge import forge_vag_e3
+            seg0 = o.datablock.segments[0] if o.datablock.segments else None
+            block_no = seg0.source_start_address if seg0 else 0
+            length = (seg0.uncompressed_size if seg0 else 0) or len(seg)
+            sig_updates[name] = forge_vag_e3(block_no, length, seg, modulus=sign,
+                                             ff=ff, arm=arm).hex().upper()
         fd = fd_by_id.get(o.datablock.flashdata.id) if o.datablock.flashdata else None
         if fd is not None:
             d = fd.find("DATA")
@@ -472,6 +504,14 @@ def repack_odx(odx_text: str, edited: bytes, *, reforce: bool = False,
             if fw is not None:
                 fw.text = f"{block_fw_checksum(seg):04X}"
 
+    if sig_updates:
+        for sec in flash.iter("SECURITY"):
+            vf = _txt(sec, "VALIDITY-FOR")
+            if vf in sig_updates:
+                fw = sec.find("FW-SIGNATURE")
+                if fw is not None:
+                    fw.text = sig_updates[vf]
+
     decl = ""
     head = odx_text.lstrip()
     if head.startswith("<?xml"):
@@ -483,6 +523,6 @@ def repack_odx(odx_text: str, edited: bytes, *, reforce: bool = False,
                  for o in decode_blocks(parse_odx(new_text), mask=mask)
                  if o.ok and o.block is not None}
     blocks = [RepackBlock(name, addr, block_fw_checksum(seg),
-                          redecoded.get(addr) == seg)
+                          redecoded.get(addr) == seg, name in sig_updates)
               for addr, (name, seg) in finals.items()]
     return new_text, base, blocks

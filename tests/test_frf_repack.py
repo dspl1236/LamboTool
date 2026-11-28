@@ -12,6 +12,8 @@ import zlib
 import pytest
 
 from lambotool.bcb_type1 import encode_payload
+from lambotool.forge import ForgeDisabled, vag_block_hash, verify_e3
+from lambotool.forge.safety import ENV_LATCH, ENV_TOKEN
 from lambotool.frf import FrfError, frf_xor, looks_like_frf, unwrap_frf, wrap_frf
 from lambotool.odx import (
     DEADBEEF,
@@ -20,9 +22,12 @@ from lambotool.odx import (
     decode_blocks,
     parse_odx,
     repack_odx,
+    rsa_signatures,
 )
 
 MASK = b"BiWbBuD101"
+# a fixed synthetic 1024-bit modulus (stands in for a recovered RSA-1024 e=3 key)
+N = (1 << 1023) | 0x1234_5789_ABCD_EF01 | 1
 
 
 # ── FRF codec ─────────────────────────────────────────────────────────────────
@@ -135,3 +140,55 @@ def test_repack_to_frf_round_trips_through_decode():
     frf = wrap_frf(new_text.encode("utf-8"), arcname="x.odx")
     back = unwrap_frf(frf).decode("utf-8")
     assert _redecode(back)[0x80004000] == a           # .odx->.frf->.odx->decode intact
+
+
+# ── re-sign (forge into a SIG_S container) ────────────────────────────────────
+
+def _odx_signed(data: bytes, start: int = 0x80004000, src: int = 1) -> str:
+    payload = _bcb(data, start)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<ODX><FLASH><SHORT-NAME>FL_S</SHORT-NAME>'
+        f'<FLASHDATA ID="FD_0"><SHORT-NAME>DB_01DATA</SHORT-NAME>'
+        f"<COMPRESSED-SIZE>{len(payload)}</COMPRESSED-SIZE>"
+        f"<UNCOMPRESSED-SIZE>{len(data)}</UNCOMPRESSED-SIZE>"
+        f'<ENCRYPT-COMPRESS-METHOD TYPE="A_BYTEFIELD">11</ENCRYPT-COMPRESS-METHOD>'
+        f'<DATAFORMAT SELECTION="BINARY"/><DATA>{payload.hex().upper()}</DATA></FLASHDATA>'
+        f'<DATABLOCK ID="DB_0" TYPE="FLASH_DATA"><SHORT-NAME>DB_01DATA</SHORT-NAME>'
+        f'<FLASHDATA-REF ID-REF="FD_0"/>'
+        f"<SEGMENT><SHORT-NAME>SEG</SHORT-NAME>"
+        f"<SOURCE-START-ADDRESS>{src:X}</SOURCE-START-ADDRESS>"
+        f"<COMPRESSED-SIZE>{len(payload)}</COMPRESSED-SIZE>"
+        f"<UNCOMPRESSED-SIZE>{len(data)}</UNCOMPRESSED-SIZE></SEGMENT></DATABLOCK>"
+        f"<SECURITY><SECURITY-METHOD>SIG_SHA1-RSA1024_S</SECURITY-METHOD>"
+        f'<FW-SIGNATURE>{"AA" * 128}</FW-SIGNATURE><VALIDITY-FOR>DB_01DATA</VALIDITY-FOR>'
+        "</SECURITY></FLASH></ODX>"
+    )
+
+
+def test_rsa_signatures_detects_sig_s_and_skips_checksum_only():
+    a = _blockdata(1000, 9)
+    assert rsa_signatures(parse_odx(_odx_signed(a))) == [
+        {"block": "DB_01DATA", "method": "SIG_SHA1-RSA1024_S", "bytes": "128"}]
+    assert rsa_signatures(parse_odx(_odx([("DB_01DATA", a, 0x80004000, 1)]))) == []
+
+
+def test_resign_forges_lax_valid_signature(monkeypatch):
+    monkeypatch.setenv(ENV_LATCH, ENV_TOKEN)
+    a = _blockdata(1500, 11)
+    text = _odx_signed(a, src=1)
+    img, _, _ = assemble_image(parse_odx(text))
+    new_text, _, blocks = repack_odx(text, img, sign=N, ff=1, arm=True)
+    assert blocks[0].resigned is True and all(b.verified for b in blocks)
+    sig_hex = next(e["FW-SIGNATURE"] for e in parse_odx(new_text).securities
+                   if (e.get("method") or "").startswith("SIG"))
+    sig = bytes.fromhex(sig_hex)
+    assert sig != b"\xAA" * 128                        # actually re-forged
+    assert verify_e3(sig, N, vag_block_hash(1, len(a), a))     # lax-valid for the block
+
+
+def test_resign_is_gated_without_arm(monkeypatch):
+    monkeypatch.setenv(ENV_LATCH, ENV_TOKEN)
+    a = _blockdata(1000, 13)
+    img, _, _ = assemble_image(parse_odx(_odx_signed(a)))
+    with pytest.raises(ForgeDisabled):
+        repack_odx(_odx_signed(a), img, sign=N, arm=False)

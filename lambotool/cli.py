@@ -532,8 +532,9 @@ def _odx_repack(args, odx_text, arcname, from_frf) -> int:
     FW-CHECKSUMs / sizes, verify the result re-decodes to the edited image, and
     write it (.odx, or a re-wrapped flashable .frf if --out ends .frf)."""
     from .bcb import BcbError
+    from .forge import ForgeDisabled
     from .frf import wrap_frf
-    from .odx import repack_odx
+    from .odx import parse_odx, repack_odx, rsa_signatures
 
     try:
         edited = Path(args.repack).read_bytes()
@@ -541,10 +542,31 @@ def _odx_repack(args, odx_text, arcname, from_frf) -> int:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
     mask = _odx_mask(args.mask)
+
+    sigs = rsa_signatures(parse_odx(odx_text))
+    sign_mod = None
+    if getattr(args, "resign", False):
+        if not sigs:
+            print("Note: no RSA image signature in this container (checksum-only / "
+                  "SA2-unlock) — nothing to re-sign.")
+        elif not args.modulus:
+            print("ERROR: --resign needs --modulus <hex>", file=sys.stderr)
+            return 1
+        else:
+            try:
+                sign_mod = int(args.modulus.lower().replace("0x", "").replace(" ", ""), 16)
+            except ValueError:
+                print("ERROR: --modulus must be hex", file=sys.stderr)
+                return 1
+
     try:
-        new_text, base, blocks = repack_odx(odx_text, edited,
-                                            reforce=bool(args.reforce), mask=mask)
-    except BcbError as e:
+        new_text, base, blocks = repack_odx(odx_text, edited, reforce=bool(args.reforce),
+                                            mask=mask, sign=sign_mod, ff=args.ff,
+                                            arm=bool(args.arm))
+    except ForgeDisabled as e:
+        print(f"GATED: {e}", file=sys.stderr)
+        return 1
+    except (BcbError, ValueError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
@@ -555,7 +577,15 @@ def _odx_repack(args, odx_text, arcname, from_frf) -> int:
     for b in blocks:
         ok_all = ok_all and b.verified
         print(f"  {b.short_name:16s} 0x{b.start_address:08X}  FW-CRC {b.fw_checksum:04X}  "
-              f"{'OK' if b.verified else 'MISMATCH'}")
+              f"{'OK' if b.verified else 'MISMATCH'}" + ("  re-signed" if b.resigned else ""))
+    if sigs:
+        n = sum(1 for b in blocks if b.resigned)
+        print(f"RSA image signature(s): {len(sigs)} block(s) — "
+              + (f"{n} re-forged (lax-valid under the given modulus)" if n else
+                 "pass --resign --modulus <hex> --arm to forge them"))
+    else:
+        print("RSA image signature(s): none — checksum-only container; any "
+              "SecurityAccess unlock is computed separately via `seedkey`.")
 
     out = args.out or (Path(args.file).stem
                        + (".repack.frf" if from_frf else ".repack.odx"))
@@ -1492,6 +1522,15 @@ def main() -> int:
                         "--out (.odx, or a flashable .frf). Input may be .odx or .frf")
     s.add_argument("--out", "-o", metavar="OUT",
                    help="output path for --repack (.odx or .frf; default: <file>.repack.*)")
+    s.add_argument("--resign", action="store_true",
+                   help="with --repack: forge each RSA-signed block's signature (e=3) "
+                        "into the ODX (needs --modulus + --arm; no-op on checksum-only "
+                        "containers like most MED17 petrol)")
+    s.add_argument("--modulus", metavar="HEX", help="RSA public modulus for --resign")
+    s.add_argument("--ff", type=int, default=1,
+                   help="0xFF padding bytes for the forged signature (default 1)")
+    s.add_argument("--arm", action="store_true",
+                   help="required with --resign (plus the LAMBOTOOL_FORGE env latch)")
     s.add_argument("--mask",
                    help="force the BCB XOR mask: ASCII text or hex:AABB.. "
                         "(default: auto — known masks, then derive)")
