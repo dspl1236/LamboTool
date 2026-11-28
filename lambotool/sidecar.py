@@ -99,6 +99,7 @@ def build_sidecar(of: OdxFlash, outcomes: Iterable[Any], *, base: int, image: by
         "output": {"file": Path(output_path).name, "format": fmt, "reforced": bool(reforced)},
         "source": {
             "file": src.name,
+            "path": str(src.resolve()),
             "sha256": src_sha,
             "from_frf": bool(from_frf),
             "arcname": arcname or "",
