@@ -388,3 +388,101 @@ def reforce_block(data: bytes, target_crc32: int, *, slot: int = 16) -> bytes:
     if len(data) < slot or data[-4:] != DEADBEEF:
         raise BcbError("block has no 0xDEADBEEF trailer; refusing to re-force")
     return force_crc32(data, len(data) - slot, target_crc32)
+
+
+# ── full ODX re-pack ──────────────────────────────────────────────────────────
+
+@dataclass
+class RepackBlock:
+    """Per-block result of :func:`repack_odx`."""
+    short_name: str
+    start_address: int
+    fw_checksum: int        # the FW-CHECKSUM written (crc32 & 0xFFFF of the stored block)
+    verified: bool          # the re-packed ODX re-decodes to exactly what was encoded
+
+
+def repack_odx(odx_text: str, edited: bytes, *, reforce: bool = False,
+               mask: Optional[bytes] = None
+               ) -> Tuple[str, int, List[RepackBlock]]:
+    """Re-pack an ODX-F from an edited device image.
+
+    Each BCB block is re-encoded from the matching slice of ``edited`` (clear BCB,
+    corrected container ``[CHECKSUM]``), and its ODX ``DATA`` hex, ``COMPRESSED-SIZE``
+    (in both the FLASHDATA and the SEGMENT) and per-block ``FW-CHECKSUM``
+    (``crc32 & 0xFFFF``) are updated in place; everything else in the XML is left
+    untouched. With ``reforce=True`` each block's canonical full CRC-32 is restored
+    first (trailer fixup), so the stored block differs from the raw edit in those
+    few bytes.
+
+    ``edited`` is a device image at the base :func:`assemble_image` uses (the lowest
+    block START rounded down to 1 MiB). Returns ``(new_odx_text, base, blocks)``;
+    each :class:`RepackBlock` carries the FW-CHECKSUM written and whether the result
+    re-decodes to exactly the bytes that were encoded. Raises
+    :class:`~lambotool.bcb.BcbError` on a wrong-size slice or if nothing decodes.
+    """
+    of = parse_odx(odx_text)
+    outcomes = decode_blocks(of, mask=mask)
+    placed = [o for o in outcomes
+              if o.ok and o.block is not None and o.block.region_size > 0]
+    if not placed:
+        raise BcbError("no decodable BCB block with an address range to re-pack")
+    base = min(o.block.start_address for o in placed) & ~0xFFFFF
+
+    root = ET.fromstring(odx_text)
+    flash = root.find(".//FLASH") if root.tag != "FLASH" else root
+    fd_by_id = {fd.get("ID"): fd for fd in flash.iter("FLASHDATA")}
+    db_by_name = {_txt(db, "SHORT-NAME"): db for db in flash.iter("DATABLOCK")}
+    sec_by_vf: Dict[str, ET.Element] = {}
+    for sec in flash.iter("SECURITY"):
+        m = sec.find("SECURITY-METHOD")
+        vf = _txt(sec, "VALIDITY-FOR")
+        if vf and m is not None and (m.text or "").strip() == "CRC":
+            sec_by_vf[vf] = sec
+
+    finals: Dict[int, Tuple[str, bytes]] = {}       # start_address -> (name, stored seg)
+    for o in placed:
+        lo, hi = o.block.start_address - base, o.block.end_address - base + 1
+        seg = edited[lo:hi]
+        if len(seg) != o.block.region_size:
+            raise BcbError(f"edited slice for {o.datablock.short_name} is {len(seg):#x}, "
+                           f"expected {o.block.region_size:#x}")
+        if reforce:
+            seg = reforce_block(seg, block_crc32(o.result.data))
+        new_bcb = reencode_block(o.block, seg, o.result.mask)
+        name = o.datablock.short_name
+        finals[o.block.start_address] = (name, seg)
+        fd = fd_by_id.get(o.datablock.flashdata.id) if o.datablock.flashdata else None
+        if fd is not None:
+            d = fd.find("DATA")
+            if d is not None:
+                d.text = new_bcb.hex().upper()
+            cs = fd.find("COMPRESSED-SIZE")
+            if cs is not None:
+                cs.text = str(len(new_bcb))
+        db = db_by_name.get(name)
+        if db is not None:
+            seg_el = db.find(".//SEGMENT")
+            if seg_el is not None:
+                scs = seg_el.find("COMPRESSED-SIZE")
+                if scs is not None:
+                    scs.text = str(len(new_bcb))
+        sec = sec_by_vf.get(name)
+        if sec is not None:
+            fw = sec.find("FW-CHECKSUM")
+            if fw is not None:
+                fw.text = f"{block_fw_checksum(seg):04X}"
+
+    decl = ""
+    head = odx_text.lstrip()
+    if head.startswith("<?xml"):
+        decl = head[:head.index("?>") + 2] + "\n"
+    new_text = decl + ET.tostring(root, encoding="unicode")
+
+    # verify: the re-packed ODX must re-decode to exactly the bytes we stored.
+    redecoded = {o.block.start_address: o.result.data
+                 for o in decode_blocks(parse_odx(new_text), mask=mask)
+                 if o.ok and o.block is not None}
+    blocks = [RepackBlock(name, addr, block_fw_checksum(seg),
+                          redecoded.get(addr) == seg)
+              for addr, (name, seg) in finals.items()]
+    return new_text, base, blocks
