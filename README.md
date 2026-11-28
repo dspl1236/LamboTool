@@ -205,8 +205,26 @@ confirmation outside the BCB container) and `--reencode` reports the corrected
 `FW-CRC` to send at reflash. The blocks are also **CRC-forced** to a canonical
 full-32 target via trailer fixup bytes; **`--reencode --reforce`** restores that
 target after an edit by GF(2)-patching 4 trailer bytes (`force_crc32`), so the
-block's full CRC-32 — not just the low 16 — is back to stock. A full FRF
-container re-pack is still future work.
+block's full CRC-32 — not just the low 16 — is back to stock.
+
+**Full container re-pack.** `odx --repack <edited.bin> -o OUT` rebuilds the whole
+container from an edited device image in one step: it re-encodes every block
+(corrected `[CHECKSUM]`), rewrites each block's `DATA`, `COMPRESSED-SIZE` and
+`FW-CHECKSUM` in the ODX, and **verifies the result re-decodes to exactly what it
+stored**. `--reforce` restores each block's canonical full CRC-32 as above. The
+`odx` command reads a `.frf` directly (not just a pre-extracted `.odx`), and if
+`-o` ends in `.frf` the output is re-wrapped into a flashable FRF — the wrapper is
+a keystream XOR under the public universal `frf.key` and is self-inverse, so the
+same transform unwraps and re-wraps (`lambotool/frf.py`).
+
+```
+lambotool odx FL_4G0906014___0013.frf --repack edited.bin --reforce -o out.frf
+```
+
+Verified on the real `4G0906014`: `.frf` → decode → edit → `--repack` → `.frf`,
+with the re-packed container re-decoding to the edited image on every block. No
+signature is re-forged (use `forge` for that); real-ECU flash acceptance is
+unverified (nothing here has touched hardware).
 
 On **other** Bosch containers (e.g. MG1 `9Y0907589`, method **2A**) the FLASHDATA
 is genuinely compressed **and** encrypted and the session is signed (`SA2` /

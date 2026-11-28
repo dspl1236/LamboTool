@@ -417,13 +417,30 @@ def cmd_a2l(args) -> int:
 
 
 def cmd_odx(args) -> int:
+    from .frf import FrfError, frf_odx_name, looks_like_frf, unwrap_frf
     from .odx import extract_raw, parse_odx
     try:
-        of = parse_odx(args.file)
+        raw = Path(args.file).read_bytes()
+    except OSError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    from_frf = looks_like_frf(raw)
+    arcname = Path(args.file).name
+    if from_frf:
+        try:
+            odx_text = unwrap_frf(raw).decode("utf-8", "replace")
+            arcname = frf_odx_name(raw)
+        except FrfError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
+    else:
+        odx_text = raw.decode("utf-8", "replace")
+    try:
+        of = parse_odx(odx_text)
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
-    print(f"File:         {Path(args.file).name}")
+    print(f"File:         {Path(args.file).name}" + ("  (FRF)" if from_frf else ""))
     print(f"Container:    {of.short_name or '-'}")
     pn = of.part_number or "-"
     print(f"Part number:  {pn}"
@@ -456,9 +473,10 @@ def cmd_odx(args) -> int:
             print(f"      seg {s.short_name:20s} src=0x{s.source_start_address:X}"
                   f"  comp={s.compressed_size}  uncomp={s.uncompressed_size} "
                   f"({_fmt_size(s.uncompressed_size)})")
+    do_repack = bool(getattr(args, "repack", None))
     do_decode = getattr(args, "decode", False) or args.image or args.outdir
     do_reencode = bool(getattr(args, "reencode", None))
-    if not (do_decode or do_reencode):
+    if not (do_decode or do_reencode or do_repack):
         if of.is_bcb:
             print("\nNote: method-11 FLASHDATA is Bosch BCB Type1 (compression, no key, "
                   "no signature) — run `odx --decode` to assemble a plaintext TriCore "
@@ -499,11 +517,61 @@ def cmd_odx(args) -> int:
                         print(f"       recovered plaintext -> {tgt}")
         print(f"  {hits}/{len(matches)} block(s) located in the dump.")
 
+    if do_repack:
+        return _odx_repack(args, odx_text, arcname, from_frf)
     if do_reencode:
         return _odx_reencode(args, of)
     if do_decode:
         return _odx_decode(args, of)
     return 0
+
+
+def _odx_repack(args, odx_text, arcname, from_frf) -> int:
+    """`odx --repack EDITED_BIN`: rebuild the whole container from an edited device
+    image — re-encode each BCB block (corrected [CHECKSUM]), update the ODX
+    FW-CHECKSUMs / sizes, verify the result re-decodes to the edited image, and
+    write it (.odx, or a re-wrapped flashable .frf if --out ends .frf)."""
+    from .bcb import BcbError
+    from .frf import wrap_frf
+    from .odx import repack_odx
+
+    try:
+        edited = Path(args.repack).read_bytes()
+    except OSError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    mask = _odx_mask(args.mask)
+    try:
+        new_text, base, blocks = repack_odx(odx_text, edited,
+                                            reforce=bool(args.reforce), mask=mask)
+    except BcbError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+    print(f"\nRe-pack (base 0x{base:08X}"
+          + (", --reforce = canonical full CRC-32 restored" if args.reforce else "")
+          + "; each block re-decodes to exactly what was stored):")
+    ok_all = True
+    for b in blocks:
+        ok_all = ok_all and b.verified
+        print(f"  {b.short_name:16s} 0x{b.start_address:08X}  FW-CRC {b.fw_checksum:04X}  "
+              f"{'OK' if b.verified else 'MISMATCH'}")
+
+    out = args.out or (Path(args.file).stem
+                       + (".repack.frf" if from_frf else ".repack.odx"))
+    data_out = new_text.encode("utf-8")
+    if out.lower().endswith(".frf"):
+        data_out = wrap_frf(data_out, arcname=arcname)
+    try:
+        Path(out).write_bytes(data_out)
+    except OSError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    print(f"\n-> {out}  ({len(data_out):,} bytes)   round-trip "
+          f"{'OK' if ok_all else 'FAILED'}")
+    print("Container checksums + FW-CHECKSUMs corrected. No signature is re-forged "
+          "(use `forge` separately); real-ECU flash acceptance is unverified.")
+    return 0 if ok_all else 1
 
 
 def _odx_mask(arg):
@@ -1416,8 +1484,14 @@ def main() -> int:
                    help="re-encode BCB blocks from an edited device image (the --image "
                         "output, edited): corrects each container [CHECKSUM], self-verifies")
     s.add_argument("--reforce", action="store_true",
-                   help="with --reencode: restore each block's canonical full CRC-32 by "
-                        "patching its trailer fixup bytes (the MED17/EDC17 internal checksum)")
+                   help="with --reencode/--repack: restore each block's canonical full "
+                        "CRC-32 by patching its trailer fixup bytes (MED17/EDC17 internal)")
+    s.add_argument("--repack", metavar="EDITED_BIN",
+                   help="rebuild the whole container from an edited device image: "
+                        "re-encode every block, fix FW-CHECKSUMs/sizes, verify, and write "
+                        "--out (.odx, or a flashable .frf). Input may be .odx or .frf")
+    s.add_argument("--out", "-o", metavar="OUT",
+                   help="output path for --repack (.odx or .frf; default: <file>.repack.*)")
     s.add_argument("--mask",
                    help="force the BCB XOR mask: ASCII text or hex:AABB.. "
                         "(default: auto — known masks, then derive)")
