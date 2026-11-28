@@ -522,7 +522,7 @@ def cmd_odx(args) -> int:
     if do_reencode:
         return _odx_reencode(args, of)
     if do_decode:
-        return _odx_decode(args, of)
+        return _odx_decode(args, of, from_frf, arcname)
     return 0
 
 
@@ -534,7 +534,7 @@ def _odx_repack(args, odx_text, arcname, from_frf) -> int:
     from .bcb import BcbError
     from .forge import ForgeDisabled
     from .frf import wrap_frf
-    from .odx import parse_odx, repack_odx, rsa_signatures
+    from .odx import assemble_image, parse_odx, repack_odx, rsa_signatures
 
     try:
         edited = Path(args.repack).read_bytes()
@@ -587,20 +587,47 @@ def _odx_repack(args, odx_text, arcname, from_frf) -> int:
         print("RSA image signature(s): none — checksum-only container; any "
               "SecurityAccess unlock is computed separately via `seedkey`.")
 
-    out = args.out or (Path(args.file).stem
-                       + (".repack.frf" if from_frf else ".repack.odx"))
-    data_out = new_text.encode("utf-8")
-    if out.lower().endswith(".frf"):
-        data_out = wrap_frf(data_out, arcname=arcname)
+    # choose the output tap: --format wins, else the --out extension, else mirror
+    # the input (frf-in -> frf-out).
+    fmt = _repack_format(args, from_frf)
+    out = args.out or (Path(args.file).stem + f".repack.{fmt}")
+
+    # the written image + sidecar come from the re-packed ODX, so a .bin output is
+    # exactly what this container flashes to, re-assembled flat.
+    of_final = parse_odx(new_text)
+    try:
+        img_final, base_final, outcomes_final = assemble_image(of_final, mask=mask)
+    except Exception as e:
+        print(f"ERROR: re-pack produced no assemblable image: {e}", file=sys.stderr)
+        return 1
+
+    if fmt == "bin":
+        data_out = img_final
+    elif fmt == "frf":
+        data_out = wrap_frf(new_text.encode("utf-8"), arcname=arcname)
+    else:  # odx
+        data_out = new_text.encode("utf-8")
     try:
         Path(out).write_bytes(data_out)
     except OSError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
+
     print(f"\n-> {out}  ({len(data_out):,} bytes)   round-trip "
           f"{'OK' if ok_all else 'FAILED'}")
-    print("Container checksums + FW-CHECKSUMs corrected. No signature is re-forged "
-          "(use `forge` separately); real-ECU flash acceptance is unverified.")
+    print(_repack_note(fmt, bool(args.reforce), bool(getattr(args, "resign", False))))
+
+    if not getattr(args, "no_sidecar", False):
+        try:
+            from .sidecar import build_sidecar, sidecar_path_for, write_sidecar
+            sc = build_sidecar(of_final, outcomes_final, base=base_final, image=img_final,
+                               source_path=args.file, from_frf=from_frf, arcname=arcname,
+                               output_path=out, fmt=fmt, reforced=bool(args.reforce))
+            scp = sidecar_path_for(out)
+            write_sidecar(scp, sc)
+            print(f"   sidecar -> {scp}")
+        except Exception as e:  # noqa: BLE001  (sidecar is best-effort)
+            print(f"Note: sidecar not written ({e})", file=sys.stderr)
     return 0 if ok_all else 1
 
 
@@ -610,7 +637,37 @@ def _odx_mask(arg):
     return bytes.fromhex(arg[4:]) if arg.startswith("hex:") else arg.encode("latin-1")
 
 
-def _odx_decode(args, of) -> int:
+def _repack_format(args, from_frf) -> str:
+    """Output tap for --repack: explicit --format, else the --out extension, else
+    mirror the input (frf-in -> frf-out, odx-in -> odx-out)."""
+    if getattr(args, "format", None):
+        return args.format
+    if args.out:
+        low = args.out.lower()
+        for ext in ("bin", "odx", "frf"):
+            if low.endswith("." + ext):
+                return ext
+    return "frf" if from_frf else "odx"
+
+
+def _repack_note(fmt, reforce, resign) -> str:
+    """One-line description of what a given repack output is (and is not)."""
+    if fmt == "bin":
+        crc = ("internal block CRC-32 re-forced to the canonical target" if reforce
+               else "internal block CRC-32 NOT re-forced — pass --reforce for a "
+                    "bench-ready image, or flash via UDS (FW-CHECKSUM is tester-supplied)")
+        extra = (" (--resign is a no-op for .bin: a raw image has no container "
+                 "signature)" if resign else "")
+        return (f"bin = corrected device image for bench / boot-mode / BDM; {crc}."
+                f"{extra} Real-ECU flash acceptance is unverified.")
+    if fmt == "frf":
+        return ("frf = OEM-shaped container for the ODIS / OEM flash path; "
+                "FW-CHECKSUMs corrected. Real-ECU flash acceptance is unverified.")
+    return ("odx = ODX-F container for ODX-aware flashers / inspection; "
+            "FW-CHECKSUMs corrected. Real-ECU flash acceptance is unverified.")
+
+
+def _odx_decode(args, of, from_frf=False, arcname="") -> int:
     """`odx --decode`: decompress every BCB Type1 FLASHDATA block to plaintext
     TriCore flash (MED17/EDC17), verifying the container [CHECKSUM]. Optionally
     writes each block (-d DIR) and an assembled device image (--image)."""
@@ -679,13 +736,26 @@ def _odx_decode(args, of) -> int:
 
     if args.image:
         try:
-            img, base, _ = assemble_image(of, mask=mask)
+            img, base, img_outcomes = assemble_image(of, mask=mask)
         except Exception as e:
             print(f"ERROR: {e}", file=sys.stderr)
             return 1
         Path(args.image).write_bytes(img)
         print(f"\nAssembled device image @0x{base:08X}: {_fmt_size(len(img))} "
               f"-> {args.image}")
+        if not getattr(args, "no_sidecar", False):
+            try:
+                from .sidecar import build_sidecar, sidecar_path_for, write_sidecar
+                sc = build_sidecar(of, img_outcomes, base=base, image=img,
+                                   source_path=args.file, from_frf=from_frf,
+                                   arcname=arcname, output_path=args.image, fmt="bin",
+                                   reforced=False)
+                scp = sidecar_path_for(args.image)
+                write_sidecar(scp, sc)
+                print(f"   sidecar -> {scp}  (lets `--repack` of the edited image "
+                      "find + validate this container)")
+            except Exception as e:  # noqa: BLE001  (sidecar is best-effort)
+                print(f"Note: sidecar not written ({e})", file=sys.stderr)
     print("\nPlaintext TriCore flash (compression only, no key/signature). The ECU's "
           "internal checksum correction is separate; container re-pack to an FRF is "
           "future work.")
@@ -1393,7 +1463,7 @@ def cmd_exportxdf(args) -> int:
 
 # ── entry point ───────────────────────────────────────────────────────────────
 
-def main() -> int:
+def main(argv=None) -> int:
     # Windows consoles default to cp1252 and would crash on any non-latin-1
     # output; be defensive so the CLI never dies on an encoding error.
     for stream in (sys.stdout, sys.stderr):
@@ -1525,11 +1595,20 @@ def main() -> int:
                    help="with --reencode/--repack: restore each block's canonical full "
                         "CRC-32 by patching its trailer fixup bytes (MED17/EDC17 internal)")
     s.add_argument("--repack", metavar="EDITED_BIN",
-                   help="rebuild the whole container from an edited device image: "
-                        "re-encode every block, fix FW-CHECKSUMs/sizes, verify, and write "
-                        "--out (.odx, or a flashable .frf). Input may be .odx or .frf")
+                   help="rebuild from an edited device image: re-encode every block, fix "
+                        "FW-CHECKSUMs/sizes, verify, and write the chosen --format to "
+                        "--out. This ODX input may be .odx or .frf")
     s.add_argument("--out", "-o", metavar="OUT",
-                   help="output path for --repack (.odx or .frf; default: <file>.repack.*)")
+                   help="output path for --repack (format inferred from its extension "
+                        "unless --format is set; default: <file>.repack.<fmt>)")
+    s.add_argument("--format", choices=["bin", "odx", "frf"],
+                   help="repack output tap: bin = corrected device image (bench / "
+                        "boot-mode / BDM); odx = ODX-F container (ODX-aware flashers / "
+                        "inspection); frf = OEM-shaped (ODIS). Default: match the input")
+    s.add_argument("--no-sidecar", action="store_true",
+                   help="with --repack / --decode --image: don't write the "
+                        "<output>.lambo.json provenance sidecar (block map + checksum "
+                        "method/width + source container, for a later --repack of a .bin)")
     s.add_argument("--resign", action="store_true",
                    help="with --repack: forge each RSA-signed block's signature (e=3) "
                         "into the ODX (needs --modulus + --arm; no-op on checksum-only "
@@ -1652,7 +1731,7 @@ def main() -> int:
     s.add_argument("--out", help="output JSON for --apply (default: in place)")
     s.add_argument("--limit", type=int, default=30, help="maps to print")
 
-    args = p.parse_args()
+    args = p.parse_args(argv)
     if not args.command:
         p.print_help()
         return 0
