@@ -1,4 +1,9 @@
-# LamboTool
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img alt="LamboTool" src="assets/logo-light.svg" width="440">
+  </picture>
+</p>
 
 [![CI](https://github.com/dspl1236/LamboTool/actions/workflows/ci.yml/badge.svg)](https://github.com/dspl1236/LamboTool/actions/workflows/ci.yml)
 [![Forgejo CI](https://git.hausofdub.com/dspl1236/LamboTool/actions/workflows/ci.yml/badge.svg?branch=main)](https://git.hausofdub.com/dspl1236/LamboTool/actions?workflow=ci.yml)
