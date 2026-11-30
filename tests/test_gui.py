@@ -55,7 +55,7 @@ def test_fmt_cell():
 def test_app_constructs(root):
     app = gui.LamboToolApp(root)
     root.update()  # run one event loop pass; raises if a callback is broken
-    assert app.nb.index("end") == 3  # three tabs: Identify/Extract, Catalog, Calibration
+    assert app.nb.index("end") == 4  # Identify/Extract, Catalog, Calibration, ODX/Re-pack
     # Device map draws its empty-state hint without a loaded file.
     app._draw_device_map()
     root.update()
@@ -173,3 +173,63 @@ def test_calib_editor_roundtrip(root):
     assert app._cal_dirty is True
     assert app._cell_vars[0][0].get() == "2500"   # re-read reflects the stored value
     assert str(app.cal_save_btn["state"]) == "normal"
+
+
+def _syn_odx() -> str:
+    """A minimal 1-block BCB Type1 ODX (method 11) for the ODX-tab flow test."""
+    import zlib
+
+    from lambotool.bcb_type1 import encode_payload
+    from lambotool.odx import DEADBEEF
+    data = bytes((i * 3) & 0xFF for i in range(1996)) + DEADBEEF
+    start = 0x80004000
+    end = start + len(data) - 1
+    header = (f"[SOURCE]\nT\n[CHECKSUM]\n{sum(data) & 0xFFFFFF:06X}\n"
+              "[FORMAT]\nBCB Type1 (C) R. Bosch GmbH 2000\n"
+              f"[START_ADDRESS]\n{start:X}\n[END_ADDRESS]\n{end:X}\n").encode("ascii")
+    payload = header + encode_payload(data, b"BiWbBuD101")
+    return (
+        '<?xml version="1.0"?>\n<ODX><FLASH><SHORT-NAME>FL_T</SHORT-NAME>'
+        '<FLASHDATA ID="FD"><SHORT-NAME>DB_01</SHORT-NAME>'
+        f'<COMPRESSED-SIZE>{len(payload)}</COMPRESSED-SIZE>'
+        f'<UNCOMPRESSED-SIZE>{len(data)}</UNCOMPRESSED-SIZE>'
+        '<ENCRYPT-COMPRESS-METHOD TYPE="A_BYTEFIELD">11</ENCRYPT-COMPRESS-METHOD>'
+        f'<DATAFORMAT SELECTION="BINARY"/><DATA>{payload.hex().upper()}</DATA></FLASHDATA>'
+        '<DATABLOCK ID="DB" TYPE="FLASH_DATA"><SHORT-NAME>DB_01</SHORT-NAME>'
+        '<FLASHDATA-REF ID-REF="FD"/><SEGMENT><SHORT-NAME>SEG</SHORT-NAME>'
+        '<SOURCE-START-ADDRESS>1</SOURCE-START-ADDRESS>'
+        f'<COMPRESSED-SIZE>{len(payload)}</COMPRESSED-SIZE>'
+        f'<UNCOMPRESSED-SIZE>{len(data)}</UNCOMPRESSED-SIZE></SEGMENT></DATABLOCK>'
+        '<SECURITY><SECURITY-METHOD>CRC</SECURITY-METHOD>'
+        f'<FW-CHECKSUM>{zlib.crc32(data) & 0xFFFF:04X}</FW-CHECKSUM>'
+        '<VALIDITY-FOR>DB_01</VALIDITY-FOR></SECURITY></FLASH></ODX>')
+
+
+def test_odx_decode_repack_roundtrip(root, tmp_path):
+    """ODX tab: load a container -> decode to image -> edit -> re-pack to .frf,
+    all through the tab's logic methods (no file dialogs)."""
+    from lambotool.frf import looks_like_frf, unwrap_frf
+    from lambotool.odx import assemble_image, parse_odx
+    app = gui.LamboToolApp(root)
+    app._odx_load_container(_syn_odx(), "x.odx", True, str(tmp_path / "x.frf"))
+    root.update()
+    assert len(app.odx_tree.get_children()) == 1
+    assert app._odx_text is not None
+    assert str(app.odx_decode_btn["state"]) == "normal"
+
+    img_path = tmp_path / "img.bin"
+    app._odx_decode_to(str(img_path))
+    assert img_path.exists() and (tmp_path / "img.bin.lambo.json").exists()
+    assert app._odx_edited_path == str(img_path)
+    assert str(app.odx_repack_btn["state"]) == "normal"
+
+    buf = bytearray(img_path.read_bytes())
+    buf[0x4000 + 50] ^= 0xFF
+    img_path.write_bytes(bytes(buf))
+
+    out = tmp_path / "out.frf"
+    app._odx_write_output("frf", False, str(out))
+    assert looks_like_frf(out.read_bytes())
+    of = parse_odx(unwrap_frf(out.read_bytes()).decode("utf-8"))
+    rimg, _, _ = assemble_image(of)
+    assert rimg[0x4000 + 50] == buf[0x4000 + 50]   # edit survived the round-trip
