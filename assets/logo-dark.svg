@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="440" height="120" viewBox="0 0 440 120" role="img" aria-label="LamboTool">
   <title>LamboTool</title>
   <g fill="#FFC400">
-    <polygon points="26,38 44,38 66,60 44,82 26,82 44,60"/>
-    <polygon points="52,38 70,38 92,60 70,82 52,82 70,60" opacity="0.60"/>
-    <polygon points="78,38 96,38 118,60 96,82 78,82 96,60" opacity="0.32"/>
+    <polygon points="24,38 44,38 64,60 44,82 24,82 44,60"/>
+    <polygon points="52,38 72,38 92,60 72,82 52,82 72,60" opacity="0.70"/>
+    <polygon points="80,38 100,38 120,60 100,82 80,82 100,60" opacity="0.40"/>
   </g>
   <text x="150" y="71" font-family="'Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif" font-weight="700" font-size="44" letter-spacing="-0.5" fill="#F4F6F7">Lambo<tspan fill="#FFC400">Tool</tspan></text>
   <text x="152" y="95" font-family="ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="13" letter-spacing="0.5" fill="#9AA0A8">// ECU map &amp; flash toolkit</text>
