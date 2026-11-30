@@ -145,6 +145,13 @@ class LamboToolApp:
         self._cell_vars: list[list[tk.StringVar]] = []
         self._cal_dirty = False
 
+        # ODX / re-pack tab state.
+        self._odx_text: str | None = None          # base container ODX XML (template)
+        self._odx_arcname = ""
+        self._odx_from_frf = False
+        self._odx_edited_path: str | None = None   # edited device .bin to re-pack
+        self._odx_sidecar: dict | None = None      # sidecar used when no container
+
         self._status = tk.StringVar(value="Ready.")
 
         self._build_menu()
@@ -154,6 +161,7 @@ class LamboToolApp:
         self._build_file_tab()
         self._build_catalog_tab()
         self._build_calib_tab()
+        self._build_odx_tab()
 
         status = ttk.Label(root, textvariable=self._status, anchor="w",
                            relief="sunken", padding=(6, 2))
@@ -1015,6 +1023,366 @@ class LamboToolApp:
             "transferred blocks during flashing), not a stored in-image checksum — "
             "there is no checksum word to correct after an edit. Flash the saved "
             "image with a tool that recomputes the transfer CRC.")
+
+    # ── ODX / re-pack tab (MED17/EDC17 TriCore: decode + re-pack) ──────────────
+    def _build_odx_tab(self) -> None:
+        tab = ttk.Frame(self.nb, padding=6)
+        self.nb.add(tab, text="ODX / Re-pack")
+
+        bar = ttk.Frame(tab)
+        bar.pack(fill="x", pady=(0, 6))
+        ttk.Button(bar, text="Open .frf / .odx / .bin…",
+                   command=self._odx_open).pack(side="left")
+        self.odx_path_var = tk.StringVar()
+        ttk.Entry(bar, textvariable=self.odx_path_var, state="readonly").pack(
+            side="left", fill="x", expand=True, padx=6)
+        self.odx_decode_btn = ttk.Button(bar, text="Decode → image…",
+                                         command=self._odx_decode_image, state="disabled")
+        self.odx_decode_btn.pack(side="left")
+
+        self.odx_ident_var = tk.StringVar(
+            value="Open a flash container (.frf/.odx) or an edited device .bin.")
+        ttk.Label(tab, textvariable=self.odx_ident_var, anchor="w", justify="left",
+                  wraplength=900, foreground=_MUTED).pack(fill="x")
+
+        blf = ttk.LabelFrame(tab, text="Blocks", padding=4)
+        blf.pack(fill="both", expand=True, pady=(4, 0))
+        cols = ("block", "addr", "size", "method", "checksum", "fw")
+        self.odx_tree = ttk.Treeview(blf, columns=cols, show="headings", height=6)
+        for c, (txt, w, anc) in {
+            "block": ("Block", 150, "w"), "addr": ("Address", 180, "w"),
+            "size": ("Size", 80, "e"), "method": ("Method", 60, "center"),
+            "checksum": ("[CHECKSUM]", 100, "center"), "fw": ("FW-CRC", 80, "center"),
+        }.items():
+            self.odx_tree.heading(c, text=txt)
+            self.odx_tree.column(c, width=w, anchor=anc, stretch=(c == "block"))
+        osb = ttk.Scrollbar(blf, orient="vertical", command=self.odx_tree.yview)
+        self.odx_tree.configure(yscrollcommand=osb.set)
+        self.odx_tree.pack(side="left", fill="both", expand=True)
+        osb.pack(side="right", fill="y")
+
+        rp = ttk.LabelFrame(tab, text="Re-pack", padding=6)
+        rp.pack(fill="x", pady=(6, 0))
+
+        r1 = ttk.Frame(rp)
+        r1.pack(fill="x")
+        ttk.Button(r1, text="Choose edited .bin…",
+                   command=self._odx_choose_edited).pack(side="left")
+        self.odx_edited_var = tk.StringVar()
+        ttk.Entry(r1, textvariable=self.odx_edited_var, state="readonly").pack(
+            side="left", fill="x", expand=True, padx=6)
+
+        r2 = ttk.Frame(rp)
+        r2.pack(fill="x", pady=(4, 0))
+        ttk.Label(r2, text="Base:").pack(side="left")
+        ttk.Button(r2, text="Set base…", command=self._odx_set_base).pack(side="right")
+        self.odx_base_var = tk.StringVar(value="none")
+        ttk.Label(r2, textvariable=self.odx_base_var, foreground=_MUTED,
+                  wraplength=560, anchor="w").pack(side="left", fill="x", padx=(4, 0))
+
+        r3 = ttk.Frame(rp)
+        r3.pack(fill="x", pady=(4, 0))
+        ttk.Label(r3, text="Output:").pack(side="left")
+        self.odx_fmt_var = tk.StringVar(value="frf")
+        for val, txt in (("bin", "bin (bench)"), ("odx", "odx"), ("frf", "frf (ODIS)")):
+            ttk.Radiobutton(r3, text=txt, value=val,
+                            variable=self.odx_fmt_var).pack(side="left", padx=(6, 0))
+        self.odx_reforce_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(r3, text="re-force internal CRC-32",
+                        variable=self.odx_reforce_var).pack(side="left", padx=(12, 0))
+        self.odx_repack_btn = ttk.Button(r3, text="Re-pack…",
+                                         command=self._odx_repack, state="disabled")
+        self.odx_repack_btn.pack(side="right")
+
+        self.odx_result = tk.Text(rp, height=6, wrap="none", state="disabled")
+        self.odx_result.pack(fill="x", pady=(6, 0))
+
+    # ── ODX handlers (logic split from dialogs so tests drive them headless) ────
+    def _odx_reset(self) -> None:
+        self._odx_text = None
+        self._odx_arcname = ""
+        self._odx_from_frf = False
+        self._odx_edited_path = None
+        self._odx_sidecar = None
+        self.odx_edited_var.set("")
+        self.odx_base_var.set("none")
+        self.odx_tree.delete(*self.odx_tree.get_children())
+        self.odx_decode_btn.config(state="disabled")
+        self.odx_repack_btn.config(state="disabled")
+
+    def _odx_set_result(self, text: str) -> None:
+        self.odx_result.config(state="normal")
+        self.odx_result.delete("1.0", "end")
+        self.odx_result.insert("1.0", text)
+        self.odx_result.config(state="disabled")
+
+    def _odx_open(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Open flash container or edited image",
+            filetypes=[("Flash / image", "*.frf *.odx *.bin"), ("All files", "*.*")])
+        if path:
+            self._odx_load(path)
+
+    def _odx_load(self, path: str) -> None:
+        from .frf import FrfError, frf_odx_name, looks_like_frf, unwrap_frf
+        try:
+            raw = Path(path).read_bytes()
+        except OSError as e:
+            messagebox.showerror("Could not open", f"{path}\n\n{e}")
+            return
+        self._odx_reset()
+        self.odx_path_var.set(path)
+        from_frf = looks_like_frf(raw)
+        if not from_frf and raw[:64].lstrip()[:1] != b"<":
+            self._odx_load_bin(path)
+            return
+        try:
+            text = (unwrap_frf(raw).decode("utf-8", "replace") if from_frf
+                    else raw.decode("utf-8", "replace"))
+            arcname = frf_odx_name(raw) if from_frf else Path(path).name
+        except FrfError as e:
+            messagebox.showerror("Could not open", f"{path}\n\n{e}")
+            return
+        self._odx_load_container(text, arcname, from_frf, path)
+
+    def _odx_load_container(self, text, arcname, from_frf, path) -> None:
+        from .odx import parse_odx
+        try:
+            of = parse_odx(text)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Could not parse ODX", str(e))
+            return
+        self._odx_text = text
+        self._odx_arcname = arcname
+        self._odx_from_frf = from_frf
+        self.odx_fmt_var.set("frf" if from_frf else "odx")
+        self._odx_fill(of)
+        self.odx_decode_btn.config(state="normal")
+        self._odx_update_repack_state()
+        self._set_status(f"Loaded container {Path(path).name}"
+                         + ("  (FRF)" if from_frf else ""))
+
+    def _odx_fill(self, of) -> None:
+        from .odx import block_fw_checksum, decode_blocks
+        pn = of.part_number or of.short_name or "-"
+        methods = sorted({db.flashdata.method for db in of.datablocks
+                          if db.flashdata and db.flashdata.method})
+        self.odx_ident_var.set(
+            f"{pn}   tool={of.tool or '-'}   "
+            f"payload={'BCB Type1' if of.is_bcb else 'plain/other'} "
+            f"(method {', '.join(methods) or '-'})"
+            + (f"   signed [{', '.join(of.security_methods)}]" if of.signed else ""))
+        self.odx_tree.delete(*self.odx_tree.get_children())
+        try:
+            by_db = {o.datablock.short_name: o for o in decode_blocks(of)
+                     if o.ok and o.block is not None}
+        except Exception:  # noqa: BLE001
+            by_db = {}
+        for db in of.datablocks:
+            meth = db.flashdata.method if db.flashdata else "-"
+            fw = next((s.get("FW-CHECKSUM") for s in db.security
+                       if s.get("FW-CHECKSUM")), "")
+            addr = size = cks = "-"
+            o = by_db.get(db.short_name)
+            if o is not None:
+                blk, data = o.block, o.result.data
+                addr = f"0x{blk.start_address:08X}..0x{blk.end_address:08X}"
+                size = _human_size(len(data))
+                stored = (blk.checksum or "").upper()
+                try:
+                    ok = bool(stored) and int(stored, 16) == (sum(data) & 0xFFFFFF)
+                except ValueError:
+                    ok = False
+                cks = "OK" if ok else (stored or "-")
+                fw = fw or f"{block_fw_checksum(data):04X}"
+            self.odx_tree.insert("", "end", values=(
+                db.short_name or db.id, addr, size, meth or "-", cks, fw or "-"))
+
+    def _odx_load_bin(self, path) -> None:
+        from .basefind import resolve_base, validate_pairing
+        from .odx import assemble_image, parse_odx
+        self._odx_edited_path = path
+        self.odx_edited_var.set(path)
+        self.odx_fmt_var.set("bin")
+        res = resolve_base(path)
+        self._odx_sidecar = res.sidecar
+        if res.odx_text is not None:
+            self._odx_load_container(res.odx_text, res.arcname, res.from_frf, path)
+            self.odx_path_var.set(path)
+            where = "--template" if res.how == "arg" else "sidecar"
+            self.odx_base_var.set(f"{res.source}  ({where})")
+            try:
+                orig, _, _ = assemble_image(parse_odx(res.odx_text))
+            except Exception:  # noqa: BLE001
+                orig = None
+            errs, warns = validate_pairing(Path(path).read_bytes(),
+                                           original_image=orig, sidecar=res.sidecar)
+            notes = ["ERROR: " + e for e in errs] + ["warning: " + w for w in warns]
+            if notes:
+                self._odx_set_result("\n".join(notes))
+        else:
+            self.odx_base_var.set(
+                "none — Set base… to rebuild .odx/.frf"
+                + ("  (sidecar present: --format bin CRC-correct available)"
+                   if res.sidecar is not None else ""))
+        self._odx_update_repack_state()
+        self._set_status(f"Loaded edited image {Path(path).name}")
+
+    def _odx_choose_edited(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Choose edited device image",
+            filetypes=[("Binary image", "*.bin"), ("All files", "*.*")])
+        if path:
+            self._odx_edited_path = path
+            self.odx_edited_var.set(path)
+            self._odx_update_repack_state()
+
+    def _odx_set_base(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Set base container (.frf/.odx)",
+            filetypes=[("Flash container", "*.frf *.odx"), ("All files", "*.*")])
+        if not path:
+            return
+        from .frf import frf_odx_name, looks_like_frf, unwrap_frf
+        try:
+            raw = Path(path).read_bytes()
+            frf = looks_like_frf(raw)
+            text = (unwrap_frf(raw).decode("utf-8", "replace") if frf
+                    else raw.decode("utf-8", "replace"))
+            arc = frf_odx_name(raw) if frf else Path(path).name
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Could not open base", str(e))
+            return
+        self._odx_load_container(text, arc, frf, self.odx_path_var.get() or path)
+        self.odx_base_var.set(f"{path}  (set manually)")
+
+    def _odx_update_repack_state(self) -> None:
+        can = self._odx_edited_path is not None and (
+            self._odx_text is not None or self._odx_sidecar is not None)
+        self.odx_repack_btn.config(state=("normal" if can else "disabled"))
+
+    def _odx_decode_image(self) -> None:
+        if self._odx_text is None:
+            messagebox.showinfo("No container", "Open a .frf/.odx container first.")
+            return
+        stem = Path(self.odx_path_var.get()).stem or "image"
+        out = filedialog.asksaveasfilename(
+            title="Save decoded device image", defaultextension=".bin",
+            initialfile=f"{stem}.bin", filetypes=[("Binary image", "*.bin")])
+        if out:
+            self._odx_decode_to(out)
+
+    def _odx_decode_to(self, out_path) -> None:
+        from .odx import assemble_image, parse_odx
+        from .sidecar import build_sidecar, sidecar_path_for, write_sidecar
+        try:
+            img, base, outcomes = assemble_image(parse_odx(self._odx_text))
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Decode failed", str(e))
+            return
+        Path(out_path).write_bytes(img)
+        try:
+            sc = build_sidecar(parse_odx(self._odx_text), outcomes, base=base, image=img,
+                               source_path=self.odx_path_var.get() or out_path,
+                               from_frf=self._odx_from_frf, arcname=self._odx_arcname,
+                               output_path=out_path, fmt="bin", reforced=False)
+            write_sidecar(sidecar_path_for(out_path), sc)
+        except Exception:  # noqa: BLE001
+            pass
+        self._odx_edited_path = out_path
+        self.odx_edited_var.set(out_path)
+        self._odx_update_repack_state()
+        self._odx_set_result(
+            f"Decoded device image @0x{base:08X}: {_human_size(len(img))}\n"
+            f"-> {out_path}\n   sidecar -> {sidecar_path_for(out_path)}\n"
+            "Edit it (Calibration tab or externally), then Re-pack.")
+        self._set_status(f"Decoded -> {out_path}")
+
+    def _odx_repack(self) -> None:
+        if self._odx_edited_path is None:
+            messagebox.showinfo("No image", "Choose an edited .bin to re-pack.")
+            return
+        fmt = self.odx_fmt_var.get()
+        stem = Path(self.odx_path_var.get()).stem or "repack"
+        out = filedialog.asksaveasfilename(
+            title=f"Save re-packed .{fmt}", defaultextension=f".{fmt}",
+            initialfile=f"{stem}.repack.{fmt}",
+            filetypes=[(f"{fmt} output", f"*.{fmt}"), ("All files", "*.*")])
+        if out:
+            self._odx_write_output(fmt, bool(self.odx_reforce_var.get()), out)
+
+    def _odx_write_output(self, fmt, reforce, out_path) -> None:
+        try:
+            edited = Path(self._odx_edited_path).read_bytes()
+        except OSError as e:
+            messagebox.showerror("Could not read image", str(e))
+            return
+        try:
+            if self._odx_text is None:
+                summary = self._odx_correct_bin(edited, out_path)
+            else:
+                summary = self._odx_repack_container(edited, fmt, reforce, out_path)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Re-pack failed", str(e))
+            return
+        self._odx_set_result(summary)
+        self._set_status(f"Re-packed -> {out_path}")
+
+    def _odx_repack_container(self, edited, fmt, reforce, out_path) -> str:
+        from .frf import wrap_frf
+        from .odx import assemble_image, parse_odx, repack_odx
+        from .sidecar import build_sidecar, sidecar_path_for, write_sidecar
+        new_text, base, blocks = repack_odx(self._odx_text, edited, reforce=reforce)
+        of_final = parse_odx(new_text)
+        img, base2, outcomes = assemble_image(of_final)
+        if fmt == "bin":
+            data = img
+        elif fmt == "frf":
+            data = wrap_frf(new_text.encode("utf-8"), arcname=self._odx_arcname)
+        else:
+            data = new_text.encode("utf-8")
+        Path(out_path).write_bytes(data)
+        try:
+            sc = build_sidecar(of_final, outcomes, base=base2, image=img,
+                               source_path=self.odx_path_var.get() or out_path,
+                               from_frf=self._odx_from_frf, arcname=self._odx_arcname,
+                               output_path=out_path, fmt=fmt, reforced=reforce)
+            write_sidecar(sidecar_path_for(out_path), sc)
+        except Exception:  # noqa: BLE001
+            pass
+        ok_all = all(b.verified for b in blocks)
+        lines = [f"Re-pack ({fmt}, base 0x{base:08X}, "
+                 f"round-trip {'OK' if ok_all else 'FAILED'}):"]
+        for b in blocks:
+            lines.append(f"  {b.short_name:16s} 0x{b.start_address:08X}  "
+                         f"FW-CRC {b.fw_checksum:04X}  "
+                         f"{'OK' if b.verified else 'MISMATCH'}")
+        lines.append(f"-> {out_path}  ({len(data):,} bytes)")
+        lines.append("FW-CHECKSUMs corrected. Real-ECU flash acceptance is unverified.")
+        return "\n".join(lines)
+
+    def _odx_correct_bin(self, edited, out_path) -> str:
+        from .odx import DEADBEEF, reforce_block
+        sc = self._odx_sidecar
+        if sc is None:
+            raise RuntimeError("no base container and no sidecar — Set base… first")
+        img = bytearray(edited)
+        done = skipped = 0
+        lines = ["Internal CRC-32 correction (from sidecar, no container):"]
+        for b in sc.get("blocks") or []:
+            off, ln = b["offset"], b["length"]
+            seg = bytes(img[off:off + ln])
+            if not b.get("deadbeef_trailer") or seg[-4:] != DEADBEEF:
+                skipped += 1
+                continue
+            img[off:off + ln] = reforce_block(seg, int(b["crc32"], 16),
+                                              slot=b.get("fixup_slot", 16))
+            done += 1
+            lines.append(f"  {b['short_name']:16s} crc32 -> {b['crc32']}")
+        Path(out_path).write_bytes(bytes(img))
+        lines.append(f"-> {out_path}  ({len(img):,} bytes)  "
+                     f"{done} corrected, {skipped} skipped")
+        return "\n".join(lines)
 
 
 def main() -> int:
