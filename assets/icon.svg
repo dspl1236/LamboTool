@@ -2,8 +2,8 @@
   <title>LamboTool</title>
   <rect width="256" height="256" rx="56" fill="#15171B"/>
   <g fill="#FFC400">
-    <polygon points="52,78 82,78 121,128 82,178 52,178 82,128"/>
-    <polygon points="94,78 124,78 163,128 124,178 94,178 124,128" opacity="0.58"/>
-    <polygon points="136,78 166,78 205,128 166,178 136,178 166,128" opacity="0.30"/>
+    <polygon points="48,78 82,78 116,128 82,178 48,178 82,128"/>
+    <polygon points="94,78 128,78 162,128 128,178 94,178 128,128" opacity="0.70"/>
+    <polygon points="140,78 174,78 208,128 174,178 140,178 174,128" opacity="0.40"/>
   </g>
 </svg>
