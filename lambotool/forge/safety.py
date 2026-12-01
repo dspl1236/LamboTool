@@ -9,10 +9,11 @@ competition use, where the alternative is simply using one of the other tools
 that already do it. It is still the most sensitive thing in LamboTool, so it is
 walled off and never runs by accident:
 
-1. **A build switch.** :data:`FORGE_COMPILED` is ``True`` in this (private) repo
-   so an armed owner can use it; a neutered **public** build flips it to
-   ``False`` and the module becomes inert — the one knob that holds the forge
-   back at public-release time.
+1. **A build switch.** :data:`FORGE_COMPILED` is ``True`` in the shipped builds,
+   public and private alike: the e=3 construction is long public and the
+   signed-flash class it addresses is already handled on the bench by other
+   tools, so holding it back buys nothing. A redistributor who wants an inert
+   fork can still flip it to ``False`` — it is not a release neuter.
 2. **An environment latch.** :data:`ENV_LATCH` must hold the exact token — a
    deliberate, per-environment opt-in, not something a stray import trips.
 3. **Explicit per-call arming.** Every forge also needs ``arm=True`` from the
@@ -28,8 +29,10 @@ from __future__ import annotations
 
 import os
 
-# This private repo ships the forge available-when-armed. A public build sets
-# this False to distribute the module inert (see the packaging note in the README).
+# Shipped builds — public and private alike — ship the forge available-when-armed;
+# the everyday gate is the env latch + per-call arm below, not this switch. A
+# redistributor who wants an inert fork can flip this to False (see the README
+# packaging note).
 FORGE_COMPILED = True
 
 # The per-environment opt-in: the env var must equal this exact token.

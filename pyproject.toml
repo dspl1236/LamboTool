@@ -5,8 +5,29 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lambotool"
 version = "0.1.0"
-description = "Lamborghini ECU flashdaten reader + catalog (SGO decode, engine 470909049 MPC PowerPC)"
+description = "Clean-room offline ECU toolkit: Lamborghini + VAG/Bosch flashdaten decode, calibration map discovery/editing, checksum correction and re-pack"
+readme = "README.md"
 requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "dspl1236"}]
+keywords = [
+    "lamborghini", "ecu", "flashdaten", "sgo", "odx", "frf",
+    "calibration", "tuning", "reverse-engineering", "tricore", "mpc5554",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Disassemblers",
+]
 dependencies = []
 
 [project.scripts]
@@ -19,9 +40,19 @@ lambotool-gui = "lambotool.gui:main"
 dev = ["pytest>=7", "ruff"]
 analyze = ["capstone>=5"]   # optional Book-E disassembly for `lambotool analyze --disasm`
 
+[project.urls]
+Homepage = "https://github.com/dspl1236/LamboTool"
+Repository = "https://github.com/dspl1236/LamboTool"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["lambotool*"]
+
+# frf.key is the public FRF container de-obfuscation key loaded at runtime
+# (lambotool/frf.py). It must ship inside the wheel/sdist, not just the source
+# tree, or `odx`/`frf` on a .frf input breaks in an installed build.
+[tool.setuptools.package-data]
+lambotool = ["data/*.key"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

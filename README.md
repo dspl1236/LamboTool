@@ -340,9 +340,10 @@ lambotool forge verify --modulus <hex> --sig <hex> --digest <hex>
 lambotool forge sign --modulus <hex> --block 1 --data block.bin --arm -o out.sig
 ```
 
-It is **gated** three ways (`lambotool/forge/safety.py`): the module is compiled
-in only in this (private) build, the `LAMBOTOOL_FORGE` environment latch must
-hold the exact token, and every forge needs `--arm`. `verify` is ungated —
+It is **gated** three ways (`lambotool/forge/safety.py`): a build switch
+(`FORGE_COMPILED`, on in the shipped builds), the `LAMBOTOOL_FORGE` environment
+latch that must hold the exact token (`i-own-this-ecu`, an own-ECU affirmation),
+and a per-call `--arm`. `verify` is ungated —
 checking a signature against a *public* modulus is harmless and is the useful
 pre-flight ("would this ECU accept this image+signature?").
 
@@ -354,10 +355,12 @@ Whether a given ECU bootloader is lax enough is **unconfirmed** (the bootloaders
 are undumped); confirm against a real signature oracle before relying on it. Use
 it to re-sign **your own** ECU's edited calibration (off-road / competition).
 
-**Packaging.** The forge is the one capability whose public exposure is a
-separate decision: a public build sets `FORGE_COMPILED = False` to ship the
-module inert (or splits it into its own distribution). That is deferred to
-release time.
+**Packaging.** The forge ships in the **public** build too. The e=3 construction
+is long public (Bleichenbacher 2006 / BERserk) and the signed-flash class it
+addresses is already flashed on the bench by several existing tools, so bundling
+it adds no capability the field lacks — it stays gated by the env latch + `--arm`
+as an own-ECU interlock, not held back by a neutered build. A redistributor who
+wants an inert fork can still set `FORGE_COMPILED = False`.
 
 ## Calibration (Phase 2, in progress)
 
@@ -615,6 +618,23 @@ was consulted only as a *reference* for MED9.1 / MPC5554 conventions (flash
 layout, ERCOSEK markers, the Bosch CRC32 polynomial, the signature-scan
 methodology); **no MED9Tool source is copied.** The Book-E analyzer uses
 Capstone (BSD) as an optional `[analyze]` extra — the core stays pure-stdlib.
+
+## Legal & responsible use
+
+LamboTool edits, checksum-corrects and re-packs ECU firmware and includes a
+gated signature-forge. It is for control units **you own** and for **off-road,
+competition, bench and research** use. Altering an engine calibration changes
+emissions-related behaviour; operating a vehicle on public roads with defeated or
+altered emissions controls is unlawful in many jurisdictions (for example the
+U.S. Clean Air Act), and complying with the law where you are is **your
+responsibility**. The software is MIT-licensed and provided **as is, without
+warranty** — flashing an ECU can brick it, and LamboTool's real-hardware path is
+unverified (Phase 3 writes are disabled and no flashing transport ships).
+LamboTool is an independent clean-room project, **not affiliated with or endorsed
+by** Automobili Lamborghini, Robert Bosch, or Volkswagen Group; all trademarks
+belong to their owners, and no OEM firmware or datasheets are included.
+
+See [`DISCLAIMER.md`](DISCLAIMER.md) for the full statement.
 
 ## Roadmap
 
