@@ -100,7 +100,7 @@ It has three tabs, all offline:
   Scanning runs on a worker thread with a progress bar, so the window stays
   responsive over a full corpus.
 - **Calibration** — open a device image (`.bin` or `.sgo`) and a map-definition
-  JSON (produced by `lambotool diff` or `lambotool a2l`), pick a map to see its
+  JSON (produced by `lambotool diff`, `corroborate`, `findmaps` or `a2l`), pick a map to see its
   values as an editable grid with a value heatmap, edit cells in physical units,
   *Apply* the change into a working copy of the image and *Save* the edited
   `.bin`. Edits round-trip through `lambotool.calib.mapdef`; the tab is honest
@@ -159,9 +159,13 @@ Grounded platforms:
 The classifier is confident only where there is ground truth (Marelli/Campi
 engine and Bosch MED9); large non-engine modules (e.g. instrument clusters) are
 reported as such rather than mislabelled, and TriCore units are flagged at low
-confidence as a pointer to future work. The Aventador being Marelli/Campi (the
-Murciélago's supplier, Campi Bisenzio plant) is corroborated by tuning-industry
-ECU databases, which list `470909049` under manufacturer "Campi".
+confidence as a pointer to future work. For the Aventador, `platform` also lists
+the in-image ASW module identifiers (`MPCH7FxBC320`, `…FE323`, …) via
+`lambotool.calib.marelli`. The confidence is in the **structure**; the **supplier
+name** itself is *not* in the image — the Marelli/Campi attribution (the
+Murciélago's supplier, Campi Bisenzio plant) comes from tuning-industry ECU
+databases, which list `470909049` under manufacturer "Campi". No
+"Marelli"/"Campi" string appears in the firmware.
 
 ## ODX-F flash containers
 
@@ -463,6 +467,36 @@ lambotool findmaps 470909049AT__1645.sgo --confirm-code
 Candidate maps are emitted as `block` regions (address + raw length). Definitions
 have a canonical JSON form and export to **TunerPro XDF**.
 
+### Corroborated map identification
+
+With no A2L and no usable code-pointer confirmation, the Aventador's two map-ID
+signals are **independent**: the *structural* finder knows a candidate's geometry
+but not whether it is ever tuned; **differential** discovery knows which bytes
+*are* calibration (they change between variants of one build) but not their shape.
+**`lambotool corroborate`** cross-checks them — that agreement is the
+identification:
+
+```
+lambotool corroborate "…/Brand-L" --json confirmed.json      # a dir of variants…
+lambotool corroborate 470909049AB__1540.sgo 470909049AB__1593.sgo …  # …or files
+```
+
+* **confirmed** — a structural map whose data region also varies across variants
+  (shape **and** real calibration change): a genuine tunable map, dimensioned,
+  named and ranked best-first by a combined confidence;
+* **undimensioned** — varying bytes in *no* structural map: real calibration the
+  structural finder missed, surfaced as raw regions so nothing is lost;
+* **fixed** — a structural map constant across every variant: a shaped table that
+  is present but not calibrated in this sample (counted; add `--include-fixed` to
+  list).
+
+On the real 25-variant `L0B71B00` family this turns 545 structural candidates into
+**26 confirmed maps** (e.g. a 16×24 rpm×rpm map, rpm and temperature breakpoint
+curves) plus 54 undimensioned varying regions — a curated, evidence-carrying set
+instead of hundreds of unranked guesses. The mechanism is platform-agnostic; it
+only needs several same-build variants. The confirmed/undimensioned defs export to
+XDF and open in the GUI editor like any other.
+
 ### Funktionsrahmen labelling
 
 `lambotool label` helps turn discovered `block` regions into meaningful maps using
@@ -585,6 +619,9 @@ Capstone (BSD) as an optional `[analyze]` extra — the core stays pure-stdlib.
 ## Roadmap
 
 - **Phase 2 (in progress)** — calibration RE. Done: differential map discovery,
+  a single-image structural map finder, **corroborated map identification**
+  (structural shape ∩ cross-variant variation → confirmed maps on an ECU with no
+  A2L and no resolvable code-pointer confirmation),
   map-definition model + TunerPro XDF export, boot-header / copy-table reader,
   CRC-32 + sum primitives and a checksum compute/verify/apply framework with a
   stored-checksum locator, and a Book-E code-bank analyzer (CRC-table / xref /

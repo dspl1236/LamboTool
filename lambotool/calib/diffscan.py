@@ -92,6 +92,47 @@ def _cluster(mask: bytearray, base: int, gap: int, min_len: int) -> List[Tuple[i
     return out
 
 
+def cluster_runs(mask: bytearray, base: int, gap: int = 8,
+                 min_len: int = 2) -> List[Tuple[int, int]]:
+    """Cluster set bytes of ``mask`` into ``(address, length)`` runs, merging
+    gaps of up to ``gap`` and dropping runs shorter than ``min_len``. Public
+    wrapper over the internal clusterer, reused by :mod:`corroborate`."""
+    return _cluster(mask, base, gap, min_len)
+
+
+def varying_mask(images: Sequence[EngineImage], *, skip_header: int = 0,
+                 min_members: int = 2) -> Tuple[bytearray, int, int, Dict[str, int]]:
+    """Per-byte "varies across same-build variants" mask over the shared cal range.
+
+    Images are grouped by ASW build id; within each group of at least
+    ``min_members`` images, a cal byte is marked varying if any member differs
+    from the group's first member there. Masks are unioned across groups. The
+    first ``skip_header`` cal bytes (the identity label, which varies as *text*)
+    are forced to 0.
+
+    Returns ``(mask, base, end, groups)`` where ``mask`` is indexed from
+    ``base`` and ``groups`` maps each ASW id to its member count. A varying byte
+    is, by construction, calibration — it changed between images that are
+    otherwise the same software build — so this is the ground-truth signal for
+    "what is calibration" on an ECU without an A2L.
+    """
+    usable = [im for im in images if im.device_size > im.cal_base]
+    if len(usable) < 2:
+        raise ValueError("differential discovery needs at least 2 images with a cal bank")
+    base = min(im.cal_base for im in usable)
+    end = min(im.cal_end for im in usable)
+    if end <= base:
+        raise ValueError("images do not share a calibration range")
+    groups = _group(usable)
+    mask = bytearray(end - base)
+    for members in groups.values():
+        if len(members) >= min_members:
+            _changed_into(mask, members, base, end)
+    for off in range(min(skip_header, len(mask))):   # ignore the identity header
+        mask[off] = 0
+    return mask, base, end, {k: len(v) for k, v in groups.items()}
+
+
 def discover(images: Sequence[EngineImage], gap: int = 8, min_len: int = 2,
              dtype: str = "u16", skip_header: int = 0x200) -> Tuple[MapSet, DiffStats]:
     """Discover candidate calibration maps by cross-variant differencing.
@@ -103,19 +144,7 @@ def discover(images: Sequence[EngineImage], gap: int = 8, min_len: int = 2,
     # Only images that actually carry a cal bank, diffed over the range they all
     # share (variants are not all the same size).
     usable = [im for im in images if im.device_size > im.cal_base]
-    if len(usable) < 2:
-        raise ValueError("differential discovery needs at least 2 images with a cal bank")
-    base = min(im.cal_base for im in usable)
-    end = min(im.cal_end for im in usable)
-    if end <= base:
-        raise ValueError("images do not share a calibration range")
-    groups = _group(usable)
-
-    union = bytearray(end - base)
-    for members in groups.values():
-        _changed_into(union, members, base, end)
-    for off in range(min(skip_header, len(union))):   # ignore the identity header
-        union[off] = 0
+    union, base, end, group_counts = varying_mask(usable, skip_header=skip_header)
     clusters = _cluster(union, base, gap, min_len)
 
     datas = [im.data for im in usable]
@@ -130,10 +159,10 @@ def discover(images: Sequence[EngineImage], gap: int = 8, min_len: int = 2,
         pnf = parse_part_number(h0.part_number) if h0.part_number else None
     ms = MapSet(
         base_pn=pnf.base if pnf else "",
-        asw_id="(multiple)" if len(groups) > 1 else next(iter(groups), ""),
+        asw_id="(multiple)" if len(group_counts) > 1 else next(iter(group_counts), ""),
         image_size=min(im.device_size for im in usable),
         note=f"differential discovery over {len(usable)} images, "
-             f"{len(groups)} ASW group(s)",
+             f"{len(group_counts)} ASW group(s)",
     )
     esz = dtype_size(dtype)
     for addr, ln in sorted(clusters):
@@ -149,7 +178,7 @@ def discover(images: Sequence[EngineImage], gap: int = 8, min_len: int = 2,
                 source="differential",
                 note=f"varies across variants; raw {ln} B (dimensioning TBD)"))
 
-    stats = DiffStats(groups={k: len(v) for k, v in groups.items()},
+    stats = DiffStats(groups=group_counts,
                       cal_base=base, cal_end=end, changed_bytes=sum(union),
                       populated_bytes=populated, candidate_count=len(ms.maps))
     return ms, stats
