@@ -242,6 +242,57 @@ def cmd_diff(args) -> int:
     return 0
 
 
+def cmd_corroborate(args) -> int:
+    from .calib.corroborate import corroborate
+    from .calib.image import EngineImage
+    paths = []
+    for a in args.paths:
+        p = Path(a)
+        if p.is_dir():
+            for pat in ("*.sgo", "*.sgm", "*.bin"):
+                paths.extend(sorted(p.glob(pat)))
+        else:
+            paths.append(p)
+    imgs = []
+    for p in paths:
+        try:
+            imgs.append(EngineImage.load(p))
+        except Exception as e:
+            print(f"  skip {p.name}: {e}", file=sys.stderr)
+    if len(imgs) < 2:
+        print("ERROR: corroborate needs at least 2 images (files or a directory "
+              "of same-build variants)", file=sys.stderr)
+        return 1
+    try:
+        ms, c = corroborate(imgs, data_dtype=args.data_dtype, min_axis=args.min_axis,
+                            max_axis=args.max_axis, include_fixed=args.include_fixed)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    print(f"Images:        {len(imgs)}   contributing (multi-variant): {c.variants}")
+    print("ASW groups:")
+    for asw, n in sorted(c.asw_groups.items(), key=lambda kv: -kv[1]):
+        print(f"  {asw}: {n}")
+    print(f"Reference:     {Path(c.reference).name}")
+    print(f"Varying cal bytes: {c.varying_bytes}")
+    print(f"Structural candidates: {c.structural_total}")
+    print(f"  CONFIRMED (shape + varies):   {c.confirmed}")
+    print(f"  undimensioned varying regions: {c.undimensioned_regions} "
+          f"({c.undimensioned_bytes} B of calibration the structural finder missed)")
+    print(f"  fixed (shape, constant):       {c.fixed}"
+          + ("" if args.include_fixed else "  [hidden; --include-fixed to list]"))
+    if args.json:
+        ms.save_json(args.json)
+        print(f"wrote {args.json}  ({len(ms.maps)} defs)")
+    shown = [m for m in ms.maps if m.source == "corroborated"][:args.limit]
+    if shown:
+        print("\nTop confirmed maps (best-first):")
+        for m in shown:
+            print(f"  @0x{m.address:06X}  {m.kind:6} {m.rows:2}x{m.cols:<3} "
+                  f"s={m.score:.2f}  {m.name}")
+    return 0
+
+
 def cmd_checksum(args) -> int:
     from .calib.bootheader import parse_boot_header
     from .calib.checksum import ALGOS, ChecksumRegion, scan_stored
@@ -379,6 +430,16 @@ def cmd_platform(args) -> int:
                 print(f"  - {e}")
         if m.notes:
             print(f"Notes:        {m.notes}")
+        if m.platform == "marelli_campi":
+            try:
+                from .calib.image import EngineImage
+                from .calib.marelli import characterize
+                prof = characterize(EngineImage.load(fpath))
+                if prof.module_ids:
+                    print(f"ASW modules:  {', '.join(prof.module_ids)}")
+                print(f"Supplier:     {prof.supplier_note}")
+            except Exception:
+                pass
     return rc
 
 
@@ -1615,6 +1676,21 @@ def main(argv=None) -> int:
     s.add_argument("--skip-header", type=int, default=0x200, dest="skip_header",
                    help="ignore the first N cal bytes (identity/structural header; default 512)")
 
+    s = sub.add_parser("corroborate", help="Corroborate structural map shape "
+                                           "against cross-variant variation (confirmed maps)")
+    s.add_argument("paths", nargs="+", metavar="path",
+                   help="SGO/.bin files or a directory of same-build variants")
+    s.add_argument("--json", help="write the corroborated map defs to this JSON")
+    s.add_argument("--data-dtype", default="u16", dest="data_dtype",
+                   help="element type for table data (default u16)")
+    s.add_argument("--min-axis", type=int, default=6, dest="min_axis",
+                   help="minimum axis length (default 6)")
+    s.add_argument("--max-axis", type=int, default=40, dest="max_axis",
+                   help="maximum axis length (default 40)")
+    s.add_argument("--include-fixed", action="store_true", dest="include_fixed",
+                   help="also include the constant (never-tuned) structural tables")
+    s.add_argument("--limit", type=int, default=25, help="confirmed rows to print")
+
     s = sub.add_parser("findmaps", help="Find candidate 2D/3D maps in ONE image "
                                         "(structural axis/table detection, no variants)")
     s.add_argument("image")
@@ -1848,6 +1924,7 @@ def main(argv=None) -> int:
         "classify": cmd_classify,
         "maps": cmd_maps,
         "diff": cmd_diff,
+        "corroborate": cmd_corroborate,
         "findmaps": cmd_findmaps,
         "export-xdf": cmd_exportxdf,
         "checksum": cmd_checksum,

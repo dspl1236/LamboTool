@@ -118,7 +118,10 @@ def classify(f: Features) -> PlatformMatch:
             "marelli_campi", "Magneti Marelli (Campi) — Lamborghini V12 engine",
             "Freescale MPC5554 (e200z6 PowerPC, Book E)",
             "high" if strong else "medium", tuple(ev),
-            "Aventador V12; Campi Bisenzio plant, Murciélago-lineage supplier.")
+            "Aventador V12. The confidence is in the STRUCTURE (code@0x40000, "
+            "MPCH7Fx module scheme, zlib CRC-32, no ERCOSEK); the SUPPLIER name "
+            "(Magneti Marelli, Campi Bisenzio) is an external ECU-database "
+            "attribution, not written in the image. See calib.marelli.")
 
     # 2) Bosch MED9.1.x — keyed container with the code bank mapped at 0x40xxxx
     #    (the real 0x400000 virtual base), PowerPC-sized device.
